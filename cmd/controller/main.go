@@ -68,7 +68,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.RepairActionReconciler{
-		Client: mgr.GetClient(), Recorder: recorder, Connect: connect, Workers: workers,
+		Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Recorder: recorder, Connect: connect, Workers: workers,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "unable to create controller", "controller", "RepairAction")
 		os.Exit(1)

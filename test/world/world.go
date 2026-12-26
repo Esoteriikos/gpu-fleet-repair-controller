@@ -84,6 +84,10 @@ type World struct {
 	posts    int
 	// BMCDown makes every BMC refuse connections.
 	BMCDown bool
+	// BMCStatus, when set, is the HTTP status of every BMC answer.
+	BMCStatus int
+	// OnRead runs before every BMC read.
+	OnRead func(*http.Request)
 }
 
 // ErrKilled is what a dead controller's calls return.
@@ -109,7 +113,7 @@ func New(t testing.TB, sc *fleet.Scenario, edit func(*fleetv1.FleetPolicySpec)) 
 	t.Cleanup(w.BMC.Close)
 	t.Cleanup(w.Exporter.Close)
 
-	spec := fleetv1.FleetPolicySpec{MaxConcurrentPerRack: 1, MaxRepairAttempts: 3, Strikes: 2, MaxSuspectFraction: "1",
+	spec := fleetv1.FleetPolicySpec{RestartSignal: fleetv1.RestartSignalBMC, MaxConcurrentPerRack: 1, MaxRepairAttempts: 3, Strikes: 2, MaxSuspectFraction: "1",
 		Cooldown: metav1.Duration{Duration: 30 * time.Second}, BootTimeout: metav1.Duration{Duration: time.Minute},
 		ResetSettle: metav1.Duration{Duration: 2 * time.Second}, BurnIn: fleetv1.BurnInSpec{Image: "burn-in"}}
 	if edit != nil {
@@ -157,6 +161,14 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if w.BMCDown && strings.HasPrefix(r.URL.Path, "/redfish") {
 		return nil, &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+	}
+	if w.BMCStatus != 0 && strings.HasPrefix(r.URL.Path, "/redfish") {
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(w.BMCStatus)
+		return rec.Result(), nil
+	}
+	if w.OnRead != nil && r.Method == http.MethodGet {
+		w.OnRead(r)
 	}
 	if r.Method != http.MethodPost {
 		return http.DefaultTransport.RoundTrip(r)
@@ -210,7 +222,7 @@ func (w *World) Restart() {
 	rec := record.NewFakeRecorder(10000)
 	w.Client = c
 	w.GPUHosts = &controller.GpuHostReconciler{Client: c, Live: w.API, Recorder: rec, Scraper: dcgm.New(), Connect: w.Connect, ScrapeInterval: 5 * time.Second, Now: w.Clock.Now}
-	w.Actions = &controller.RepairActionReconciler{Client: c, Recorder: rec, Connect: w.Connect, Now: w.Clock.Now}
+	w.Actions = &controller.RepairActionReconciler{Client: c, Live: w.API, Recorder: rec, Connect: w.Connect, Now: w.Clock.Now}
 }
 
 // ListHosts returns every GpuHost.

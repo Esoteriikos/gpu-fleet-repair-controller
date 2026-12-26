@@ -34,8 +34,8 @@ const (
 
 	// PodNodeIndex is the field index for pods by node name.
 	PodNodeIndex = "spec.nodeName"
-	// cordonedBy marks nodes this controller cordoned, so a node an operator
-	// had cordoned before stays that way after the repair.
+	// cordonedBy marks a node cordoned for one repair cycle of one GpuHost.
+	// Only that cycle uncordons it, so an operator's cordon stays.
 	cordonedBy = "fleet.gpu.example.io/cordoned-by"
 )
 
@@ -51,6 +51,9 @@ const (
 // A reconcile that starts on an action already in Issuing never sends.
 type RepairActionReconciler struct {
 	client.Client
+	// Live reads the API server directly. The last look at the stop switch
+	// before a request must not come from a cache.
+	Live     client.Reader
 	Recorder record.EventRecorder
 	Connect  ConnectBMC
 	Workers  int
@@ -98,16 +101,18 @@ func (r *RepairActionReconciler) advance(ctx context.Context, ra *fleetv1.Repair
 		// record the result. The request may have been sent.
 		return r.sent(ctx, ra, true, "unknown whether the request arrived; not sending it again")
 	}
-	if ra.Status.Phase == fleetv1.ActionPending || ra.Spec.Action == fleetv1.ActionDrain {
-		if policy.frozen() != "" {
-			return ctrl.Result{RequeueAfter: 5 * poll}, nil
+	if policy.frozen() != "" {
+		if ra.Status.BlockedSince != nil {
+			ra.Status.BlockedSince = nil // a pause is not the BMC's fault
+			return ctrl.Result{RequeueAfter: 5 * poll}, r.Status().Update(ctx, ra)
 		}
+		return ctrl.Result{RequeueAfter: 5 * poll}, nil
 	}
 	switch ra.Spec.Action {
 	case fleetv1.ActionCordon:
-		return r.finishOr(ctx, ra, host, "node cordoned", r.cordon(ctx, ra.Spec.NodeName))
+		return r.finishOr(ctx, ra, host, "node cordoned", r.cordon(ctx, ra.Spec.NodeName, cordonOwner(ra, host)))
 	case fleetv1.ActionUncordon:
-		return r.finishOr(ctx, ra, host, "node uncordoned", r.uncordon(ctx, ra.Spec.NodeName))
+		return r.finishOr(ctx, ra, host, "node uncordoned", r.uncordon(ctx, ra.Spec.NodeName, cordonOwner(ra, host)))
 	case fleetv1.ActionDrain:
 		return r.drain(ctx, ra, host)
 	case fleetv1.ActionBurnIn:
@@ -134,19 +139,16 @@ func (r *RepairActionReconciler) issue(ctx context.Context, ra *fleetv1.RepairAc
 		if errors.As(err, &no) {
 			return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, no.Error())
 		}
-		var answer *redfish.Error
-		if errors.As(err, &answer) {
-			return r.refused(ctx, ra, host, err)
-		}
-		// The BMC is away. Climbing the ladder would not bring it back, so
-		// wait as long as a boot may take.
-		if r.now().Sub(ra.CreationTimestamp.Time) > policy.BootTimeout {
-			return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, "BMC unreachable: "+err.Error())
-		}
-		return ctrl.Result{RequeueAfter: 5 * poll}, nil
+		return r.refused(ctx, ra, host, policy, err)
+	}
+	// The reads above can take a while, and someone may have thrown the stop
+	// switch meanwhile.
+	if frozen, err := r.frozenNow(ctx); err != nil || frozen {
+		return ctrl.Result{RequeueAfter: poll}, err
 	}
 
 	ra.Status.Phase = fleetv1.ActionIssuing
+	ra.Status.BlockedSince = nil
 	ra.Status.Sends++
 	ra.Status.Outcome = ""
 	ra.Status.StartedAt = r.stamp()
@@ -161,7 +163,7 @@ func (r *RepairActionReconciler) issue(ctx context.Context, ra *fleetv1.RepairAc
 		return r.sent(ctx, ra, false, "accepted by the BMC")
 	case redfish.NoEffect(err):
 		ra.Status.Sends--
-		return r.refused(ctx, ra, host, err)
+		return r.refused(ctx, ra, host, policy, err)
 	default:
 		return r.sent(ctx, ra, true, "unknown whether the request arrived: "+err.Error())
 	}
@@ -174,14 +176,31 @@ func (r *RepairActionReconciler) sent(ctx context.Context, ra *fleetv1.RepairAct
 	return ctrl.Result{RequeueAfter: poll}, r.Status().Update(ctx, ra)
 }
 
-func (r *RepairActionReconciler) refused(ctx context.Context, ra *fleetv1.RepairAction, host *fleetv1.GpuHost, cause error) (ctrl.Result, error) {
-	ra.Status.Refusals++
-	if ra.Status.Refusals >= maxRefusals {
-		return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, fmt.Sprintf("refused %d times: %v", ra.Status.Refusals, cause))
-	}
+func (r *RepairActionReconciler) frozenNow(ctx context.Context) (bool, error) {
+	p, _, err := LoadPolicy(ctx, r.Live)
+	return p.frozen() != "", err
+}
+
+// refused puts the action back in Pending after an attempt that provably did
+// nothing. A BMC that rejects the request itself gets a few tries. One that is
+// away, busy or refuses the login gets as long as a boot may take: climbing
+// the ladder would not help, since every rung goes through the same BMC.
+func (r *RepairActionReconciler) refused(ctx context.Context, ra *fleetv1.RepairAction, host *fleetv1.GpuHost, policy Policy, cause error) (ctrl.Result, error) {
 	ra.Status.Phase = fleetv1.ActionPending
-	ra.Status.Outcome = "refused, will retry: " + cause.Error()
-	return ctrl.Result{RequeueAfter: time.Duration(ra.Status.Refusals) * poll}, r.Status().Update(ctx, ra)
+	ra.Status.Outcome = "will retry: " + cause.Error()
+	if redfish.Rejected(cause) {
+		ra.Status.Refusals++
+		if ra.Status.Refusals >= maxRefusals {
+			return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, fmt.Sprintf("refused %d times: %v", ra.Status.Refusals, cause))
+		}
+		return ctrl.Result{RequeueAfter: time.Duration(ra.Status.Refusals) * poll}, r.Status().Update(ctx, ra)
+	}
+	if ra.Status.BlockedSince == nil {
+		ra.Status.BlockedSince = r.stamp()
+	} else if r.now().Sub(ra.Status.BlockedSince.Time) > policy.BootTimeout {
+		return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, "BMC not usable: "+cause.Error())
+	}
+	return ctrl.Result{RequeueAfter: 5 * poll}, r.Status().Update(ctx, ra)
 }
 
 // notPossible is a reason the action can never work on this host.
@@ -204,6 +223,11 @@ func (r *RepairActionReconciler) prepare(ctx context.Context, bmc BMC, ra *fleet
 		}
 		return func(ctx context.Context) error {
 			for i, id := range ids {
+				if i > 0 {
+					if frozen, err := r.frozenNow(ctx); err != nil || frozen {
+						return fmt.Errorf("stopped after %d of %d GPUs", i, len(ids))
+					}
+				}
 				if err := bmc.ResetGPU(ctx, sys, id); err != nil {
 					if i > 0 {
 						// An earlier GPU was reset, so the action as a whole
@@ -288,18 +312,18 @@ func (r *RepairActionReconciler) await(ctx context.Context, ra *fleetv1.RepairAc
 		if waited < policy.ResetSettle {
 			return again, nil
 		}
-		if err := r.restartExporter(ctx, ra.Spec.NodeName, policy); err != nil {
+		if err := r.restartPods(ctx, ra.Spec.NodeName, policy); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionSucceeded, settled(ra, "GPU reset"))
 	}
 
-	back, err := r.restarted(ctx, ra, host)
+	back, err := r.restarted(ctx, ra, host, policy)
 	if err != nil {
 		logf.FromContext(ctx).V(1).Info("host not readable yet", "err", err.Error())
 	}
 	if back {
-		if err := r.restartExporter(ctx, ra.Spec.NodeName, policy); err != nil {
+		if err := r.restartPods(ctx, ra.Spec.NodeName, policy); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionSucceeded, "host restarted")
@@ -317,9 +341,11 @@ func settled(ra *fleetv1.RepairAction, what string) string {
 	return what
 }
 
-// restarted reports whether the host is back up after a power cycle. Being on
-// is not enough: right after the request it has not gone down yet.
-func (r *RepairActionReconciler) restarted(ctx context.Context, ra *fleetv1.RepairAction, host *fleetv1.GpuHost) (bool, error) {
+// restarted reports whether the host is back up after a power cycle. Power
+// being on is not enough, since a host is on long before it has booted, and
+// neither is a Ready node, which stays Ready for a while after it dies. A new
+// boot id comes only from the kubelet of the new boot.
+func (r *RepairActionReconciler) restarted(ctx context.Context, ra *fleetv1.RepairAction, host *fleetv1.GpuHost, policy Policy) (bool, error) {
 	bmc, err := r.Connect(ctx, host)
 	if err != nil {
 		return false, err
@@ -332,36 +358,44 @@ func (r *RepairActionReconciler) restarted(ctx context.Context, ra *fleetv1.Repa
 	if err := r.Get(ctx, types.NamespacedName{Name: ra.Spec.NodeName}, &node); err != nil {
 		return false, err
 	}
-	ready := false
-	for _, c := range node.Status.Conditions {
-		if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
-			ready = true
-		}
+	changed := node.Status.NodeInfo.BootID != ra.Status.BootIDBefore
+	if policy.RestartOnBMC {
+		changed = changed || (sys.LastResetTime != "" && sys.LastResetTime != ra.Status.LastResetBefore)
 	}
-	changed := node.Status.NodeInfo.BootID != ra.Status.BootIDBefore ||
-		(sys.LastResetTime != "" && sys.LastResetTime != ra.Status.LastResetBefore)
-	return sys.PowerState == "On" && ready && changed, nil
+	return sys.PowerState == "On" && nodeReady(&node) && changed, nil
 }
 
-// restartExporter deletes the dcgm-exporter pod on the node so that its
-// DaemonSet starts a new one without the old "last XID" value.
-func (r *RepairActionReconciler) restartExporter(ctx context.Context, node string, policy Policy) error {
-	if policy.ExporterPods == nil {
-		return nil
+func nodeReady(node *corev1.Node) bool {
+	for _, c := range node.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			return c.Status == corev1.ConditionTrue
+		}
 	}
-	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.MatchingFields{PodNodeIndex: node}, client.MatchingLabelsSelector{Selector: policy.ExporterPods}); err != nil {
-		return err
-	}
-	for i := range pods.Items {
-		if err := r.Delete(ctx, &pods.Items[i]); client.IgnoreNotFound(err) != nil {
+	return false
+}
+
+// restartPods deletes the DaemonSet pods the policy names on the node, so that
+// they come back without what they remember of the fault.
+func (r *RepairActionReconciler) restartPods(ctx context.Context, node string, policy Policy) error {
+	for _, sel := range policy.RestartPods {
+		var pods corev1.PodList
+		if err := r.List(ctx, &pods, client.MatchingFields{PodNodeIndex: node}, client.MatchingLabelsSelector{Selector: sel}); err != nil {
 			return err
+		}
+		for i := range pods.Items {
+			if err := r.Delete(ctx, &pods.Items[i]); client.IgnoreNotFound(err) != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (r *RepairActionReconciler) cordon(ctx context.Context, name string) error {
+func cordonOwner(ra *fleetv1.RepairAction, host *fleetv1.GpuHost) string {
+	return fmt.Sprintf("%s/%d", host.UID, ra.Spec.Cycle)
+}
+
+func (r *RepairActionReconciler) cordon(ctx context.Context, name, owner string) error {
 	var node corev1.Node
 	if err := r.Get(ctx, types.NamespacedName{Name: name}, &node); err != nil {
 		return err
@@ -371,34 +405,46 @@ func (r *RepairActionReconciler) cordon(ctx context.Context, name string) error 
 	}
 	old := node.DeepCopy()
 	node.Spec.Unschedulable = true
-	metav1.SetMetaDataAnnotation(&node.ObjectMeta, cordonedBy, "gpu-fleet-repair-controller")
-	return r.Patch(ctx, &node, client.MergeFrom(old))
+	metav1.SetMetaDataAnnotation(&node.ObjectMeta, cordonedBy, owner)
+	// The lock makes this fail if an operator cordoned the node just now.
+	return r.Patch(ctx, &node, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 }
 
-func (r *RepairActionReconciler) uncordon(ctx context.Context, name string) error {
+func (r *RepairActionReconciler) uncordon(ctx context.Context, name, owner string) error {
 	var node corev1.Node
 	if err := r.Get(ctx, types.NamespacedName{Name: name}, &node); err != nil {
 		return err
 	}
-	if _, ours := node.Annotations[cordonedBy]; !ours {
+	if node.Annotations[cordonedBy] != owner {
 		return nil
 	}
 	old := node.DeepCopy()
 	node.Spec.Unschedulable = false
 	delete(node.Annotations, cordonedBy)
-	return r.Patch(ctx, &node, client.MergeFrom(old))
+	return r.Patch(ctx, &node, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 }
 
 // drain evicts the node's pods through the eviction API, so
-// PodDisruptionBudgets hold. It waits for as long as a budget says no.
+// PodDisruptionBudgets hold. It waits for as long as a budget says no. On a
+// node that is down, pods past their grace period no longer count: no kubelet
+// is left to confirm them, and the power cycle is what will bring it back.
 func (r *RepairActionReconciler) drain(ctx context.Context, ra *fleetv1.RepairAction, host *fleetv1.GpuHost) (ctrl.Result, error) {
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.MatchingFields{PodNodeIndex: ra.Spec.NodeName}); err != nil {
 		return ctrl.Result{}, err
 	}
+	var node corev1.Node
+	if err := r.Get(ctx, types.NamespacedName{Name: ra.Spec.NodeName}, &node); err != nil {
+		return ctrl.Result{}, err
+	}
+	down := !nodeReady(&node)
 	left := 0
+	var refusal error
 	for i := range pods.Items {
 		p := &pods.Items[i]
+		if down && p.DeletionTimestamp != nil && r.now().After(p.DeletionTimestamp.Time) {
+			continue
+		}
 		_, static := p.Annotations[corev1.MirrorPodAnnotationKey]
 		owner := metav1.GetControllerOf(p)
 		if static || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed || (owner != nil && owner.Kind == "DaemonSet") {
@@ -410,8 +456,11 @@ func (r *RepairActionReconciler) drain(ctx context.Context, ra *fleetv1.RepairAc
 		}
 		err := r.SubResource("eviction").Create(ctx, p, &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace}})
 		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsTooManyRequests(err) {
-			return ctrl.Result{}, fmt.Errorf("evict %s/%s: %w", p.Namespace, p.Name, err)
+			refusal = fmt.Errorf("evict %s/%s: %w", p.Namespace, p.Name, err)
 		}
+	}
+	if refusal != nil {
+		return r.waiting(ctx, ra, fmt.Sprintf("waiting for %d pod(s) to leave; %v", left, refusal))
 	}
 	if left == 0 {
 		return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionSucceeded, "node drained")
@@ -437,6 +486,9 @@ func (r *RepairActionReconciler) burnIn(ctx context.Context, ra *fleetv1.RepairA
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if !metav1.IsControlledBy(&job, ra) {
+		return r.waiting(ctx, ra, "waiting for an older Job of the same name to be deleted")
+	}
 	for _, c := range job.Status.Conditions {
 		if c.Status != corev1.ConditionTrue {
 			continue
@@ -444,7 +496,9 @@ func (r *RepairActionReconciler) burnIn(ctx context.Context, ra *fleetv1.RepairA
 		switch c.Type {
 		case batchv1.JobComplete:
 			return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionSucceeded, "burn-in passed")
-		case batchv1.JobFailed:
+		// FailureTarget comes first. Failed waits for the pod to end, which
+		// never happens on a node that hangs.
+		case batchv1.JobFailed, batchv1.JobFailureTarget:
 			return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, "burn-in failed: "+c.Reason)
 		}
 	}
@@ -468,11 +522,9 @@ func BurnInJob(name string, host *fleetv1.GpuHost, b fleetv1.BurnInSpec) batchv1
 							MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{host.Spec.NodeName}}},
 						}}},
 					}},
-					// The node is cordoned, and GPU nodes are often tainted.
-					Tolerations: []corev1.Toleration{
-						{Key: corev1.TaintNodeUnschedulable, Operator: corev1.TolerationOpExists},
-						{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists},
-					},
+					// It has to run on this node whatever its taints are. The
+					// node is cordoned, and GPU nodes are often dedicated.
+					Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
 					Containers: []corev1.Container{{
 						Name: "burn-in", Image: b.Image, Command: b.Command, Args: b.Args, Resources: b.Resources,
 						Env: []corev1.EnvVar{

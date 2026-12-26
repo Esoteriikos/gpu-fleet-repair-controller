@@ -27,7 +27,8 @@ type Policy struct {
 	TempLimit            float64
 	Stop                 bool
 	DryRun               bool
-	ExporterPods         labels.Selector
+	RestartOnBMC         bool
+	RestartPods          []labels.Selector
 	BurnIn               fleetv1.BurnInSpec
 }
 
@@ -85,12 +86,15 @@ func LoadPolicy(ctx context.Context, c client.Reader) (Policy, *fleetv1.FleetPol
 		}
 		p.MaxSuspectFraction = f
 	}
-	if s.ExporterPodSelector != nil {
-		sel, err := metav1.LabelSelectorAsSelector(s.ExporterPodSelector)
+	p.RestartOnBMC = s.RestartSignal == fleetv1.RestartSignalBMC
+	for i := range s.RestartPods {
+		sel, err := metav1.LabelSelectorAsSelector(&s.RestartPods[i])
 		if err != nil {
-			return p, nil, fmt.Errorf("FleetPolicy exporterPodSelector: %w", err)
+			return p, nil, fmt.Errorf("FleetPolicy restartPods: %w", err)
 		}
-		p.ExporterPods = sel
+		if !sel.Empty() { // an empty selector would match every pod
+			p.RestartPods = append(p.RestartPods, sel)
+		}
 	}
 	p.BurnIn = s.BurnIn
 	if p.BurnIn.Timeout.Duration <= 0 {

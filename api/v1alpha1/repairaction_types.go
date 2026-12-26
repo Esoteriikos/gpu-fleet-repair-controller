@@ -86,6 +86,9 @@ type RepairActionStatus struct {
 	// request reached the BMC and chose not to send it again.
 	// +optional
 	Ambiguous bool `json:"ambiguous,omitempty"`
+	// BlockedSince is when the BMC first could not be used for this action.
+	// +optional
+	BlockedSince *metav1.Time `json:"blockedSince,omitempty"`
 	// BootIDBefore and LastResetBefore are read before a power cycle is sent.
 	// A change in either proves the host restarted.
 	// +optional

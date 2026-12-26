@@ -48,6 +48,8 @@ func TestRules(t *testing.T) {
 		{"hot, not throttling", "DCGM_FI_DEV_GPU_TEMP{gpu=\"0\"} 95\nDCGM_FI_DEV_CLOCK_THROTTLE_REASONS{gpu=\"0\"} 4", ""},
 		{"hot and throttling", "DCGM_FI_DEV_GPU_TEMP_CELSIUS{gpu=\"0\"} 95\nDCGM_FI_DEV_CLOCKS_EVENT_REASONS{gpu=\"0\"} 64", fleetv1.FaultThermal},
 		{"nvlink errors rising", `DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_TOTAL{gpu="0"} 150`, fleetv1.FaultLinkDown},
+		{"nvlink counter restarted, still failing", `DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_TOTAL{gpu="0"} 60`, fleetv1.FaultLinkDown},
+		{"nvlink counter restarted, clean", `DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_TOTAL{gpu="0"} 0`, ""},
 		{"nvlink errors flat", `DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_TOTAL{gpu="0"} 101`, ""},
 	} {
 		v := Evaluate(Input{GPUCount: 2, TempLimit: 90, Metrics: page(t, tc.line), System: system("OK"),

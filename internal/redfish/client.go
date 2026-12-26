@@ -143,6 +143,20 @@ func NoEffect(err error) bool {
 	return errors.As(err, &cert)
 }
 
+// Rejected reports whether the BMC understood a request and said no. A login
+// problem, a busy BMC or no answer at all is not a rejection of the request.
+func Rejected(err error) bool {
+	var he *Error
+	if !errors.As(err, &he) || he.Code >= 500 {
+		return false
+	}
+	switch he.Code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
+
 func (c *Client) do(ctx context.Context, method, p string, body, out any) error {
 	var rd io.Reader
 	if body != nil {
