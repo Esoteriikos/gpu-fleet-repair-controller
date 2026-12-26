@@ -14,13 +14,13 @@ jobs:
       matrix:
         scenario: [default, links]
         method: [controller, runbook]
-        kill: ["", 20s]
+        kill: ["", 60s, 20s]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
       - run: make kind-up
-      - run: make measure SCENARIO=${{ matrix.scenario }} METHOD=${{ matrix.method }} KILL_EVERY=${{ matrix.kill }} REPEAT=5
+      - run: make measure SCENARIO=${{ matrix.scenario }} METHOD=${{ matrix.method }} KILL_EVERY=${{ matrix.kill }} REPEAT=3
       - uses: actions/upload-artifact@v4
         with: { name: "kind-${{ matrix.scenario }}-${{ matrix.method }}-${{ matrix.kill }}", path: results/kind }
   designs:

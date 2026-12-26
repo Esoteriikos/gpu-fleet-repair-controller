@@ -8,7 +8,7 @@ CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.3
 KUBECTL := kubectl --context $(CONTEXT)
 export KUBE_CONTEXT := $(CONTEXT)
 
-.PHONY: build test vet generate images kind-up kind-down deploy demo e2e measure designs load
+.PHONY: build test vet generate images kind-up kind-down deploy demo e2e measure designs load summary
 
 build:
 	go build ./...
@@ -64,8 +64,11 @@ designs: ## interrupt each design at every step
 LOAD_CASE ?= fleet
 LOAD_HOSTS ?= 1000
 ENVTEST_K8S_VERSION ?= 1.32.x
+summary: ## print the tables of the README and write-up from results/
+	@go run ./hack/summary
+
 load: ## many hosts on a real API server: LOAD_CASE=fleet, storm or hung-bmc (Linux)
 	mkdir -p results/load
-	KUBEBUILDER_ASSETS=$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.20 use $(ENVTEST_K8S_VERSION) -p path) \
-	ENVTEST_K8S_VERSION=$(ENVTEST_K8S_VERSION) LOAD_CASE=$(LOAD_CASE) LOAD_HOSTS=$(LOAD_HOSTS) \
+	assets=$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.20 use $(ENVTEST_K8S_VERSION) -p path) && \
+	KUBEBUILDER_ASSETS=$$assets ENVTEST_K8S_VERSION=$(ENVTEST_K8S_VERSION) LOAD_CASE=$(LOAD_CASE) LOAD_HOSTS=$(LOAD_HOSTS) \
 	LOAD_OUT=$(CURDIR)/results/load/$(LOAD_CASE)-$(LOAD_HOSTS).json go test ./test/load -count=1 -v -timeout 20m
