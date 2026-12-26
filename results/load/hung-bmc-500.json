@@ -1,0 +1,23 @@
+{
+  "case": "hung-bmc",
+  "hosts": 500,
+  "faultyHosts": 23,
+  "hungBMCs": 100,
+  "workers": 32,
+  "detected": 23,
+  "detectionSecondsP50": 14.470287686,
+  "detectionSecondsP99": 14.529374394,
+  "recovered": 23,
+  "suspectToHealthySecondsP50": 35,
+  "requestsSent": 23,
+  "repeatedRequests": 0,
+  "healthyHostsRepaired": 0,
+  "mostHostsUnderRepairInARack": 1,
+  "processCPUSeconds": 10.4,
+  "wallSeconds": 201,
+  "heapMB": 12,
+  "machineCPUs": 4,
+  "kubeAPIServer": "1.32.x",
+  "environment": "envtest kube-apiserver and etcd, development endpoints (hack/devfleet), all on one machine",
+  "scrapeInterval": "15s"
+}
