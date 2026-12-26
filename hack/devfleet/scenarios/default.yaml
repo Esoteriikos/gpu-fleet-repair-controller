@@ -1,0 +1,43 @@
+# Four hosts, one path each, plus a one-scrape glitch that must be ignored.
+# Times count from the start of devfleet.
+name: default
+description: >
+  host-01 shows a two second XID glitch, later a lasting XID 119 that a GPU
+  reset clears. host-02 has an ECC fault nothing clears, so it is retired.
+  host-03 overheats again under the first burn-in and recovers on the second
+  attempt. host-04 loses its driver and comes back with a power cycle.
+powerCycleDuration: 3s
+hosts:
+  - id: host-01
+    node: fleet-worker
+    rack: rack-a
+    gpus: 2
+    expect: Healthy
+    needsRepair: true
+    faults:
+      - { kind: xid, gpu: 0, at: 8s, code: 119, clearsOn: reset, transient: 2s }
+      - { kind: xid, gpu: 1, at: 25s, code: 119, clearsOn: reset }
+  - id: host-02
+    node: fleet-worker2
+    rack: rack-a
+    gpus: 2
+    expect: Retired
+    needsRepair: true
+    faults:
+      - { kind: ecc, gpu: 0, at: 20s, clearsOn: never }
+  - id: host-03
+    node: fleet-worker3
+    rack: rack-b
+    gpus: 2
+    expect: Healthy
+    needsRepair: true
+    faults:
+      - { kind: thermal, gpu: 1, at: 22s, clearsOn: reset, returns: 1 }
+  - id: host-04
+    node: fleet-worker4
+    rack: rack-b
+    gpus: 2
+    expect: Healthy
+    needsRepair: true
+    faults:
+      - { kind: driver, gpu: 0, at: 30s, clearsOn: powercycle }
