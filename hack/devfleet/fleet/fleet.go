@@ -23,6 +23,11 @@ type SELEntry struct {
 	Message   string    `json:"message"`
 }
 
+type powerCycle struct {
+	at       time.Time
+	strength int
+}
+
 type activeFault struct {
 	Fault
 	since   time.Time
@@ -35,8 +40,10 @@ type Host struct {
 
 	mu        sync.Mutex
 	power     string // "On" or "Off"
+	cycles    []powerCycle
 	powerOnAt time.Time
 	lastReset time.Time
+	faultAt   time.Time
 	active    []*activeFault
 	latent    []*activeFault // cleared faults that will come back under load
 	pending   []Fault
@@ -53,9 +60,11 @@ type Counters struct {
 	ResetsPerGPU    map[int]int `json:"resetsPerGPU,omitempty"`
 	PowerCycles     int         `json:"powerCycles"`
 	FullPowerCycles int         `json:"fullPowerCycles"`
-	BurnIns         int         `json:"burnIns"`
-	BurnInPass      int         `json:"burnInPass"`
-	BurnInFail      int         `json:"burnInFail"`
+	// CutBoots counts power cycles that hit a host still coming up.
+	CutBoots   int `json:"cutBoots"`
+	BurnIns    int `json:"burnIns"`
+	BurnInPass int `json:"burnInPass"`
+	BurnInFail int `json:"burnInFail"`
 }
 
 // GPUResetMax is the largest number of resets any one GPU received.
@@ -92,6 +101,9 @@ func NewFleet(s *Scenario, clock Clock) *Fleet {
 	return f
 }
 
+// Restart moves time zero of the scenario to now. Call it before use only.
+func (f *Fleet) Restart() { f.start = f.clock.Now() }
+
 // IDs lists host ids in scenario order.
 func (f *Fleet) IDs() []string { return append([]string(nil), f.order...) }
 
@@ -115,6 +127,16 @@ func (f *Fleet) tick(h *Host) {
 		kept = append(kept, a)
 	}
 	h.active = kept
+	for len(h.cycles) > 0 && !h.cycles[0].at.After(now) {
+		c := h.cycles[0]
+		h.cycles = h.cycles[1:]
+		if h.power == "Off" && c.at.Before(h.powerOnAt) {
+			h.Counters.CutBoots++
+		}
+		h.power = "Off"
+		h.powerOnAt = c.at.Add(f.Scenario.PowerCycleDuration.Duration)
+		h.clear(c.strength, -1)
+	}
 	if h.power == "Off" && now.After(h.powerOnAt) {
 		h.power = "On"
 		h.lastReset = h.powerOnAt
@@ -122,6 +144,9 @@ func (f *Fleet) tick(h *Host) {
 }
 
 func (h *Host) activate(fl Fault, now time.Time, returns int) {
+	if h.faultAt.IsZero() && fl.Transient.Duration == 0 {
+		h.faultAt = now
+	}
 	h.active = append(h.active, &activeFault{Fault: fl, since: now, returns: returns})
 	switch fl.Kind {
 	case FaultECC:
@@ -200,9 +225,8 @@ func (f *Fleet) PowerCycle(id string, full bool) error {
 	} else {
 		h.Counters.PowerCycles++
 	}
-	h.power = "Off"
-	h.powerOnAt = f.clock.Now().Add(f.Scenario.PowerCycleDuration.Duration)
-	h.clear(strength, -1)
+	h.cycles = append(h.cycles, powerCycle{at: f.clock.Now().Add(f.Scenario.PowerCycleDelay.Duration), strength: strength})
+	f.tick(h)
 	return nil
 }
 
@@ -261,8 +285,10 @@ type Snapshot struct {
 	Active    []Fault
 	SEL       []SELEntry
 	LastReset time.Time
-	Counters  Counters
-	Elapsed   time.Duration
+	// FaultAt is when the first lasting fault began.
+	FaultAt  time.Time
+	Counters Counters
+	Elapsed  time.Duration
 }
 
 // Snapshot returns the host state after applying due faults.
@@ -275,7 +301,7 @@ func (f *Fleet) Snapshot(id string) (Snapshot, bool) {
 	defer h.mu.Unlock()
 	f.tick(h)
 	s := Snapshot{ID: h.Spec.ID, Node: h.Spec.Node, Rack: h.Spec.Rack, GPUs: h.Spec.GPUs, Power: h.power,
-		Counters: h.Counters, Elapsed: f.Elapsed(), LastReset: h.lastReset}
+		Counters: h.Counters, Elapsed: f.Elapsed(), LastReset: h.lastReset, FaultAt: h.faultAt}
 	for _, a := range h.active {
 		s.Active = append(s.Active, a.Fault)
 	}
