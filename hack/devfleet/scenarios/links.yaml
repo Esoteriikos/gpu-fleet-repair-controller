@@ -1,0 +1,35 @@
+# The remaining fault classes: a GPU off the bus, a failing NVLink that needs
+# standby power removed, application-level XIDs that must not cause a repair,
+# and a host with no fault at all.
+name: links
+powerCycleDuration: 3s
+hosts:
+  - id: host-01
+    node: fleet-worker
+    rack: rack-a
+    gpus: 2
+    expect: Healthy
+    needsRepair: true
+    faults:
+      - { kind: xid, gpu: 1, at: 10s, code: 79, clearsOn: powercycle }
+  - id: host-02
+    node: fleet-worker2
+    rack: rack-a
+    gpus: 2
+    expect: Healthy
+    faults:
+      - { kind: xid, gpu: 0, at: 10s, code: 31, clearsOn: never }
+      - { kind: xid, gpu: 1, at: 10s, code: 94, clearsOn: never }
+  - id: host-03
+    node: fleet-worker3
+    rack: rack-b
+    gpus: 2
+    expect: Healthy
+    needsRepair: true
+    faults:
+      - { kind: link, gpu: 0, at: 12s, clearsOn: fullpowercycle }
+  - id: host-04
+    node: fleet-worker4
+    rack: rack-b
+    gpus: 2
+    expect: Healthy
