@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-fleet-repair-controller
+  namespace: gpu-fleet
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: gpu-fleet-repair-controller }
+  template:
+    metadata:
+      labels: { app: gpu-fleet-repair-controller }
+    spec:
+      serviceAccountName: gpu-fleet-repair-controller
+      # Keep the controller off the nodes it drains.
+      nodeSelector: { node-role.kubernetes.io/control-plane: "" }
+      tolerations: [{ key: node-role.kubernetes.io/control-plane, operator: Exists }]
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: controller
+          image: gpu-fleet-repair-controller:dev
+          args: ["--scrape-interval=15s"]
+          ports: [{ name: metrics, containerPort: 8080 }]
+          livenessProbe: { httpGet: { path: /healthz, port: 8081 } }
+          readinessProbe: { httpGet: { path: /readyz, port: 8081 } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
