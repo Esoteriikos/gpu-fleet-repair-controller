@@ -9,6 +9,9 @@ from="tmp/measure-$id"
 mkdir -p "$from" results/kind results/load
 gh run download "$id" -D "$from"
 cp "$from"/kind-*/*.json results/kind/
-cp "$from"/load-*/*.json results/load/
+for f in "$from"/load-*/*.json; do
+  # first-version.json is a fixed record that every job carries along.
+  [ "$(basename "$f")" = first-version.json ] || cp "$f" results/load/
+done
 cp "$from"/designs/designs.json results/
 gh run view "$id" --json databaseId,headSha,createdAt,url >results/source.json

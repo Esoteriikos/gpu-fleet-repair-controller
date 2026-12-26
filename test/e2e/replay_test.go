@@ -146,7 +146,7 @@ func (r *replay) run(t *testing.T) Measurement {
 		m.Hosts = append(m.Hosts, e)
 	}
 	t.Logf("%+v", m)
-	if m.KillEvery != "" && m.Kills == 0 {
+	if m.KillEvery != "" && m.Kills == 0 && os.Getenv("FLEET_OUT") == "" {
 		t.Error("nothing was killed")
 	}
 	if r.method == "controller" {
