@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gpu-fleet-repair-controller
+  namespace: gpu-fleet
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gpu-fleet-repair-controller
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: gpu-fleet-repair-controller }
+subjects:
+  - { kind: ServiceAccount, name: gpu-fleet-repair-controller, namespace: gpu-fleet }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gpu-fleet-repair-controller
+  namespace: gpu-fleet
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: gpu-fleet-repair-controller }
+subjects:
+  - { kind: ServiceAccount, name: gpu-fleet-repair-controller, namespace: gpu-fleet }

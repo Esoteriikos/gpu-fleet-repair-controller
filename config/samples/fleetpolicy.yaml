@@ -1,0 +1,25 @@
+apiVersion: fleet.gpu.example.io/v1alpha1
+kind: FleetPolicy
+metadata:
+  name: default
+spec:
+  maxConcurrentPerRack: 1
+  maxRepairAttempts: 3
+  strikes: 3
+  cooldown: 1h
+  maxSuspectFraction: "0.2"
+  suspectWindow: 10m
+  bootTimeout: 20m
+  resetSettle: 30s
+  # Start here. Nothing is touched until this is false.
+  dryRun: true
+  exporterPodSelector:
+    matchLabels:
+      app: nvidia-dcgm-exporter
+  burnIn:
+    image: nvcr.io/nvidia/cloud-native/dcgm:4.2.3-1-ubuntu22.04
+    command: ["sh", "-c", "nv-hostengine && dcgmi diag -r 3"]
+    timeout: 1h
+    resources:
+      limits:
+        nvidia.com/gpu: "8"

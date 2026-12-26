@@ -1,0 +1,8 @@
+# The controller on a real cluster: kubectl apply -k config/default
+namespace: gpu-fleet
+resources:
+  - ../crd
+  - namespace.yaml
+  - ../rbac
+  - rbac.yaml
+  - controller.yaml
