@@ -47,8 +47,9 @@ demo: deploy ## replay one scenario and print each host's path
 	go run ./cmd/fleetctl wait --context $(CONTEXT) --scenario hack/devfleet/scenarios/$(SCENARIO).yaml
 	go run ./cmd/fleetctl report --context $(CONTEXT)
 
+REPLAYS ?= 1
 e2e: deploy ## replay test; KILL_EVERY=20s also kills the controller
-	FLEET_SCENARIO=$(SCENARIO) FLEET_KILL_EVERY=$(KILL_EVERY) go test ./test/e2e -count=1 -v -timeout 10m
+	FLEET_SCENARIO=$(SCENARIO) FLEET_KILL_EVERY=$(KILL_EVERY) FLEET_REPEAT=$(REPLAYS) go test ./test/e2e -count=1 -v -timeout 10m
 
 REPEAT ?= 3
 METHOD ?= controller
