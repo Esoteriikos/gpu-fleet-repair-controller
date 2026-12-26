@@ -1,19 +1,8 @@
 # gpu-fleet-repair-controller
 
-Go Kubernetes controller over Redfish and DCGM faults, burn-in gates, idempotent repair and retirement
+A Kubernetes controller in Go that takes a failing GPU host from fault to
+repaired or retired, using Redfish and DCGM, without ever issuing the same
+repair twice.
 
-**Status:** Level 0 of 4 (scaffold only, nothing runs yet). Backlog in the project roadmap.
-
-See `PLAN.md` for scope, levels and what done means.
-
-## Quickstart
-
-Not yet.
-
-## Results
-
-None yet.
-
-## Limits
-
-Nothing is built.
+The design, the state machine and the decisions behind them are in
+[PLAN.md](PLAN.md).

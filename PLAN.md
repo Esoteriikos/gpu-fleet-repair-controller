@@ -6,169 +6,147 @@ From the roadmap in `Github_Updates/github-roadmap.md`. Standards in `Github_Upd
 
 **Resume names:** Autonomous GPU Fleet Lab, GPU Burn-In Qualification Harness, Redfish Repair Workflow Simulator
 
+## Status
+
+- Level: 0 of 4. Building level 1.
+- The controller has not been run against a physical BMC or GPU node. The
+  development machine has neither. Everything below that is marked done was
+  checked on kind against the development endpoints in `hack/devfleet`.
+
 ## The question
 
 Can a controller take a failing GPU host from fault to repaired or retired
-without human triage, and without ever running the same repair action on the
-same host twice, even when the controller restarts mid-repair and the health
-signals it reads are noisy?
+without human triage, and without ever issuing the same repair action on the
+same host twice, even when the controller dies mid-repair and the health
+signals are noisy?
 
 ## The baseline
 
-Alerts plus a runbook executed by hand. A DCGM alert fires, an operator reads
-the host, cordons and drains it, resets the GPU or power-cycles the box over
-the BMC, waits, runs a burn-in, reads the result, uncordons or files a
-replacement ticket. Every step is a manual decision and nothing stops two
-operators (or one operator and a retried alert) from power-cycling the same
-host twice. For level 2 the baseline is made concrete as `cmd/runbook`: the
-same steps scripted the obvious way (alert fires, script runs the steps in
-order, no durable record of what already ran), so both sides can be measured
-on identical scenarios.
+Alerts plus a runbook executed by hand. An alert fires, an operator reads the
+host, cordons and drains it, resets the GPU or power-cycles the box over the
+BMC, waits, runs a burn-in, reads the result, then uncordons or files a
+replacement ticket. Every step is a manual decision, and nothing stops a
+retried alert or a second operator from power-cycling the same host again.
 
 ## The hard problem
 
-Idempotent, safe repair actions driven from noisy health signals, with guards
-against repair storms.
+**At-most-once side effects on a device with no transactions.** Cordoning a
+node twice is harmless. Power-cycling it twice is not: the second one can land
+in the middle of the first boot or of the burn-in. Redfish has no idempotency
+token, so a controller that dies between sending the POST and recording it
+cannot know whether the BMC acted.
 
-- **Idempotency.** A repair step must run at most once per host per repair
-  cycle, across controller crashes and restarts. The record of "this ran"
-  has to be committed before the side effect is treated as done, and the
-  side effect itself must be safe to re-check.
-- **Noise.** XID codes, ECC counters, throttle reasons and BMC health flap.
-  A single bad scrape must not drain a node. A missing scrape could be driver
-  loss or could be the exporter restarting.
-- **Storms.** A bad metrics pipeline or a rack-level power event can make
-  every host look sick at once. Repairing all of them at once is worse than
-  the fault. The controller needs a per-rack concurrency cap, cooldowns, a
-  fleet-wide stop switch, a dry-run mode, and a guard that refuses to act
-  when too much of the fleet turns Suspect in a short window.
+The choice made here:
 
-## Design (level 1)
+1. Every side effect is a `RepairAction` object whose name is the idempotency
+   key `<host>-c<cycle>-a<attempt>-<action>`. The API server refuses a second.
+2. Before a disruptive POST the action is moved to `Issuing` with an
+   optimistic-lock write. Only the reconcile that won that write may send.
+3. If a reconcile finds an action already `Issuing`, it does not send again.
+   It treats the request as sent and lets the burn-in decide. A lost request
+   therefore costs one failed burn-in and one rung of the ladder. A repeated
+   request cannot happen.
+4. A POST that definitely did not reach the BMC (connection refused) or was
+   definitely refused (HTTP 4xx) goes back to `Pending` and may be sent again.
+   A timeout or 5xx is ambiguous and is treated like a crash.
 
-Everything runs on a `kind` cluster against simulated hosts. There are no GPUs
-or BMCs on the build machine, and the simulation is stated as such everywhere.
+**Noise.** A rule has to fire on K consecutive scrapes. Application-level XIDs
+are ignored. Losing both DCGM and Redfish is a network problem, not a fault.
+
+**Storms.** A rack power event or a broken exporter makes many hosts look sick
+at once, and repairing all of them is worse than the fault. Hence a per-rack
+cap, a cooldown, a stop switch, a dry-run mode and a storm guard.
+
+## Design
 
 ### Resources
 
-- `GpuHost` (namespaced): spec has node name, rack, BMC address and Redfish
-  system id, DCGM metrics endpoint, expected GPU count. Status has `phase`
-  (Healthy, Suspect, Draining, Repairing, BurnIn, Retired), conditions with
-  the evidence that moved it, the current repair cycle number, the attempt
-  count, and a transition history.
-- `RepairAction` (namespaced): one per side effect. Its **name is the
-  idempotency key** `<host>-c<cycle>-a<attempt>-<action>`. Creating it twice
-  fails with AlreadyExists, so a restarted controller finds the record instead
-  of acting again. Spec: host ref, action (Cordon, Drain, ResetGPU,
-  PowerCycle, Reseat, BurnIn, Uncordon), attempt. Status: phase (Pending,
-  Running, Succeeded, Failed, DryRun), timestamps, outcome message.
-- `FleetPolicy` (cluster-scoped, singleton `default`): max concurrent repairs
-  per rack, cooldown after recovery, max repair attempts before retirement,
-  max fraction of hosts allowed to turn Suspect in a window, `stop`, `dryRun`,
-  burn-in duration.
+- `GpuHost`: node name, rack, BMC (address, system id, credentials secret),
+  DCGM exporter endpoint, GPU count. Status: phase, fault, cycle, attempt,
+  evidence, conditions, transition history.
+- `RepairAction`: one side effect. Phases Pending, Issuing, Waiting,
+  Succeeded, Failed, DryRun. `status.sends` counts requests that may have
+  reached the BMC.
+- `FleetPolicy` (cluster-scoped, `default`): guards, attempts, and the burn-in
+  image and command.
 
 ### State machine
 
 ```
-Healthy -> Suspect        evaluator: rule fires for K consecutive scrapes
-Suspect -> Draining       guards allow (rack slot, cooldown, storm, stop, dry-run)
-Draining -> Repairing     node cordoned and drained
-Repairing -> BurnIn       repair action for this attempt Succeeded
-BurnIn -> Healthy         burn-in Job passed, node uncordoned
-BurnIn -> Repairing       burn-in failed, attempt+1, next action on the ladder
-Repairing -> Retired      attempts exhausted, node stays cordoned
-Suspect -> Healthy        evidence clears before repair starts (flap)
+Healthy   -> Suspect     a rule fired on K consecutive scrapes
+Suspect   -> Healthy     evidence cleared before repair started
+Suspect   -> Draining    every guard allows it
+Draining  -> Repairing   node cordoned and drained
+Repairing -> BurnIn      repair action finished
+Repairing -> Repairing   action refused, next rung
+BurnIn    -> Healthy     Job passed and a scrape after it is clean, uncordoned
+BurnIn    -> Repairing   burn-in failed, next rung
+Repairing/BurnIn -> Retired   attempts or rungs used up, node stays cordoned
 ```
 
-Repair ladder by attempt: ResetGPU, PowerCycle, Reseat (simulated), then
-Retired. The first action is chosen by fault class (XID or thermal start at
-ResetGPU, ECC uncorrectable and driver loss at PowerCycle, link down at
-Reseat); later attempts escalate along the ladder.
+### Repair ladder
 
-### Health evaluator
+ResetGPU (`Processor.Reset`), PowerCycle (`ComputerSystem.Reset`
+`PowerCycle`), FullPowerCycle (`ComputerSystem.Reset` `FullPowerCycle`), then
+Retired. The fault class picks the first rung:
 
-Scrapes each host's DCGM endpoint and Redfish system resource every interval.
-Rules, each debounced over K consecutive scrapes:
+| Fault class | Signal | First rung |
+|---|---|---|
+| ECCUncorrectable | volatile double-bit ECC > 0 or row remap failed | PowerCycle |
+| DriverLoss | fewer GPU series than `spec.gpuCount` while Redfish answers | PowerCycle |
+| BusLoss | XID 79 | PowerCycle |
+| XID | XID 48, 62, 64, 74, 95, 119, 120, 140 | ResetGPU |
+| LinkDown | NVLink CRC errors rising, or a critical NVLink entry in the event log | ResetGPU |
+| Thermal | hardware thermal slowdown and temperature over the limit | ResetGPU |
+| BMCCritical | `Status.HealthRollup` is Critical with no better explanation | PowerCycle |
 
-| Fault class | Signal |
-|---|---|
-| XID | `DCGM_FI_DEV_XID_ERRORS` reports a fatal code (31, 43, 45, 48, 61, 62, 63, 64, 68, 69, 74, 79, 94, 95, 119, 120) |
-| ECCUncorrectable | `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL` > 0 or `DCGM_FI_DEV_ROW_REMAP_FAILURE` = 1 |
-| Thermal | `DCGM_FI_DEV_CLOCK_THROTTLE_REASONS` has the HW slowdown or HW thermal bit and `DCGM_FI_DEV_GPU_TEMP` above the limit |
-| DriverLoss | fewer GPU series than `spec.gpuCount` while Redfish still answers |
-| LinkDown | `DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_COUNT_TOTAL` rising or a Redfish SEL entry for NVLink |
-| BMCCritical | Redfish `Status.HealthRollup` = Critical |
+### Development endpoints
 
-If both DCGM and Redfish are unreachable the host gets an `Unreachable`
-condition and is not repaired: that is a network or exporter problem, not a
-GPU fault. Evidence (metric, value, source, time) is written to
-`status.conditions` and `status.evidence`.
+`hack/devfleet` serves the same Redfish resources and dcgm-exporter metric
+names from a scenario file, for kind and CI. The controller has no code path
+that knows about it.
 
-### Simulated hosts
+## Done means
 
-`cmd/fleet-sim` serves a Redfish subset (`/redfish/v1/Systems/{id}` with
-PowerState and Status, `ComputerSystem.Reset`, `Processors/GPU{n}` with
-`Processor.Reset`, `LogServices/SEL/Entries`, and an OEM `Reseat` action that
-is explicitly fake) and a DCGM exporter clone (`/hosts/{id}/metrics` in
-Prometheus text format with DCGM field names). Both read one in-memory fleet
-model driven by a scenario file: hosts, racks, faults with a start time, and
-what clears each fault (`reset`, `powercycle`, `reseat`, `never`, or
-`flaky` which clears and comes back under burn-in load). The burn-in Job runs
-the same binary in `burnin` mode: it loads the host for the configured time
-and asks the simulator for a verdict.
+Level 1:
 
-### Guards
+- `make kind-up && make demo` prints each host's path from first evidence to
+  Healthy or Retired.
+- A test kills the controller at every write and every BMC call and finds no
+  repeated BMC request.
+- A kind replay with controller kills ends with every host in the state the
+  scenario predicts, and the BMC-side counters match the action records.
+- Prometheus metrics, and a Kubernetes event for each step.
+- CI runs vet, unit tests and the kind replay.
 
-- Rack cap: hosts in Draining, Repairing or BurnIn per rack never exceed
-  `maxConcurrentPerRack`. Others wait in Suspect with a `WaitingForRackSlot`
-  condition.
-- Cooldown: a host that returned to Healthy is not repaired again until
-  `cooldown` has passed; it waits in Suspect.
-- Storm guard: if more than `maxSuspectFraction` of hosts turned Suspect in
-  the last `suspectWindow`, no new repair starts and a fleet event is
-  emitted.
-- Stop switch: `FleetPolicy.spec.stop = true` freezes every host where it is.
-- Dry run: actions are recorded as `RepairAction` objects with phase DryRun
-  and nothing is touched.
+Level 2: hosts recovered, time to recover, repeated BMC requests and manual
+steps, against the scripted runbook, across scenario sets.
 
-### Done means (level 1)
+Level 3: the at-most-once design compared with the alternatives it rejects.
 
-- `make kind-up && make demo` creates a kind cluster, deploys the simulator
-  and the controller, applies the scenario hosts, and prints each host's
-  path from first evidence to Healthy or Retired.
-- A kind-based test replays the scenario and asserts: zero duplicate repair
-  actions (also after killing the controller mid-repair), and every host ends
-  in the terminal state the scenario predicts.
-- Prometheus metrics for transitions and repair durations; a Kubernetes event
-  for every step.
-- CI runs `go vet`, unit tests and the kind replay test on every push.
-
-### Done means (level 2)
-
-Across scenario sets, in `results/` with the command that made them:
-hosts recovered, time to recover, duplicate actions (must be zero) with a
-controller restart mid-repair, and manual steps avoided against the runbook
-baseline. Limits stated: the mocks are not real BMCs, timing is scenario
-timing, and the burn-in is a fake load.
-
-## Levels
-
-1. **Works**: one command runs the smallest honest version end to end.
-2. **Measured**: compared with the obvious existing tool, numbers in README.
-3. **Hard part**: own design for the difficult piece, with tests.
-4. **Proven**: failure and load tests, limits, write-up.
+Level 4: a run on real BMCs, load tests, write-up.
 
 ## Decisions
 
-- 2026-12-25: idempotency key is the `RepairAction` object name. The API
-  server's uniqueness check is the lock; no extra store.
-- 2026-12-25: a third CRD `FleetPolicy` instead of flags, so guards can be
-  changed and the stop switch thrown with `kubectl` while the controller runs.
-- 2026-12-25: the controller scrapes DCGM endpoints directly instead of
-  querying a Prometheus server. One fewer moving part in the demo; the
-  evaluator takes a scrape interface so a PromQL source can be added.
-- 2026-12-25: no envtest. kube-apiserver is not built for Windows, and the
-  build machine is Windows. Unit tests use the fake client; the integration
-  test targets whatever cluster `KUBECONFIG` points at (kind locally, kind
-  in CI).
-- 2026-12-25: Redfish has no standard "reseat". The simulator's OEM `Reseat`
-  action is labelled simulated in the API and the README.
+- 2026-12-25: the idempotency key is the `RepairAction` name. The API server's
+  uniqueness check is the lock, so there is no extra store.
+- 2026-12-25: `FleetPolicy` is a CRD, not flags, so the stop switch works with
+  `kubectl` while the controller runs.
+- 2026-12-25: exporters are scraped directly. A PromQL source can be added
+  behind the same interface.
+- 2026-12-26: at-most-once, not at-least-once, for disruptive actions. A
+  skipped reset is caught by the burn-in. A repeated one is not caught by
+  anything.
+- 2026-12-26: the third rung is Redfish `FullPowerCycle`, not a reseat. It is
+  the closest standard remote action; reseating needs a person, which is what
+  Retired is for. BMCs older than Resource v1.21 refuse it, and the host then
+  retires one rung early.
+- 2026-12-26: XID classes follow the action column of NVIDIA's XID catalog.
+  Codes whose action is RESTART_APP or IGNORE (13, 31, 43, 45, 68, 69, 94) do
+  not drain a node. XID 79 skips the GPU reset, since the GPU is off the bus.
+- 2026-12-26: both generations of dcgm-exporter names are read
+  (`DCGM_FI_DEV_GPU_TEMP` and `DCGM_FI_DEV_GPU_TEMP_CELSIUS`, and so on).
+- 2026-12-26: the XID gauge is "last XID seen". NVIDIA's docs do not say
+  whether it clears after a reset, so a policy setting restarts the exporter
+  pod on the node after a repair. Without it a stale XID fails the
+  post-burn-in check, which escalates and never hides a fault.
