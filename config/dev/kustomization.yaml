@@ -1,0 +1,10 @@
+# config/default plus the development endpoints, for kind and CI.
+resources:
+  - ../default
+  - devfleet.yaml
+patches:
+  - target: { kind: Deployment, name: gpu-fleet-repair-controller }
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value: ["--scrape-interval=3s", "--leader-elect-lease=5s"]

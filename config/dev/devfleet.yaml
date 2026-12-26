@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devfleet
+  namespace: gpu-fleet
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: devfleet }
+  template:
+    metadata:
+      labels: { app: devfleet }
+    spec:
+      nodeSelector: { node-role.kubernetes.io/control-plane: "" }
+      tolerations: [{ key: node-role.kubernetes.io/control-plane, operator: Exists }]
+      containers:
+        - name: devfleet
+          image: devfleet:dev
+          args: ["serve", "--scenario=/scenarios/$(SCENARIO).yaml"]
+          env: [{ name: SCENARIO, value: default }]
+          ports: [{ containerPort: 8000 }, { containerPort: 9400 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 9400 }, periodSeconds: 1 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: devfleet
+  namespace: gpu-fleet
+spec:
+  selector: { app: devfleet }
+  ports:
+    - { name: redfish, port: 8000 }
+    - { name: dcgm, port: 9400 }
+---
+# The baseline for make measure. Scaled up only while it is being measured.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runbook
+  namespace: gpu-fleet
+spec:
+  replicas: 0
+  selector:
+    matchLabels: { app: runbook }
+  template:
+    metadata:
+      labels: { app: runbook }
+    spec:
+      serviceAccountName: gpu-fleet-repair-controller
+      nodeSelector: { node-role.kubernetes.io/control-plane: "" }
+      tolerations: [{ key: node-role.kubernetes.io/control-plane, operator: Exists }]
+      containers:
+        - { name: runbook, image: "runbook:dev" }

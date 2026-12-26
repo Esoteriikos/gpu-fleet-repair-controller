@@ -72,6 +72,8 @@ type Scenario struct {
 	Hosts       []HostSpec `json:"hosts"`
 	// PowerCycleDuration is how long a host stays off during a power cycle.
 	PowerCycleDuration Duration `json:"powerCycleDuration,omitempty"`
+	// PowerCycleDelay is how long after answering the BMC acts.
+	PowerCycleDelay Duration `json:"powerCycleDelay,omitempty"`
 }
 
 // Duration marshals as a Go duration string in YAML/JSON.

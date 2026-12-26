@@ -1,0 +1,18 @@
+# Short timings for kind. Every host of the default scenario fails within a
+# minute, so the storm guard is off here.
+apiVersion: fleet.gpu.example.io/v1alpha1
+kind: FleetPolicy
+metadata:
+  name: default
+spec:
+  maxConcurrentPerRack: 1
+  maxRepairAttempts: 3
+  strikes: 2
+  cooldown: 30s
+  maxSuspectFraction: "1"
+  bootTimeout: 45s
+  resetSettle: 2s
+  burnIn:
+    image: devfleet:dev
+    args: ["burnin", "--duration=5s"]
+    timeout: 2m
