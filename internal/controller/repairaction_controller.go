@@ -114,7 +114,7 @@ func (r *RepairActionReconciler) advance(ctx context.Context, ra *fleetv1.Repair
 		return r.burnIn(ctx, ra, host, policy)
 	case fleetv1.ActionResetGPU, fleetv1.ActionPowerCycle, fleetv1.ActionFullPowerCycle:
 		if ra.Status.Phase == fleetv1.ActionPending {
-			return r.issue(ctx, ra, host)
+			return r.issue(ctx, ra, host, policy)
 		}
 		return r.await(ctx, ra, host, policy)
 	}
@@ -122,7 +122,7 @@ func (r *RepairActionReconciler) advance(ctx context.Context, ra *fleetv1.Repair
 }
 
 // issue sends a disruptive request at most once.
-func (r *RepairActionReconciler) issue(ctx context.Context, ra *fleetv1.RepairAction, host *fleetv1.GpuHost) (ctrl.Result, error) {
+func (r *RepairActionReconciler) issue(ctx context.Context, ra *fleetv1.RepairAction, host *fleetv1.GpuHost, policy Policy) (ctrl.Result, error) {
 	bmc, err := r.Connect(ctx, host)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -134,7 +134,16 @@ func (r *RepairActionReconciler) issue(ctx context.Context, ra *fleetv1.RepairAc
 		if errors.As(err, &no) {
 			return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, no.Error())
 		}
-		return r.refused(ctx, ra, host, err)
+		var answer *redfish.Error
+		if errors.As(err, &answer) {
+			return r.refused(ctx, ra, host, err)
+		}
+		// The BMC is away. Climbing the ladder would not bring it back, so
+		// wait as long as a boot may take.
+		if r.now().Sub(ra.CreationTimestamp.Time) > policy.BootTimeout {
+			return ctrl.Result{}, r.finish(ctx, ra, host, fleetv1.ActionFailed, "BMC unreachable: "+err.Error())
+		}
+		return ctrl.Result{RequeueAfter: 5 * poll}, nil
 	}
 
 	ra.Status.Phase = fleetv1.ActionIssuing
