@@ -225,3 +225,33 @@ func TestOperatorCordonSurvives(t *testing.T) {
 		t.Errorf("recovered=%t cordoned=%t", h.Status.LastHealthyAt != nil, n.Spec.Unschedulable)
 	}
 }
+
+// TestBMCOutage: without a BMC no repair starts, and an outage in the middle
+// of a repair is waited out and uses up no attempt.
+func TestBMCOutage(t *testing.T) {
+	w := world.New(t, world.One(fleet.Fault{Kind: fleet.FaultXID, Code: 119, At: world.Secs(20), ClearsOn: fleet.ClearsOnReset}), nil)
+	w.Run(10)
+	w.BMCDown = true
+	w.Run(60)
+	if p, g := w.Host("host-01").Status.Phase, waiting(w, "host-01"); p != fleetv1.PhaseSuspect || g != "BMCUnreachable" {
+		t.Fatalf("%s waiting on %q", p, g)
+	}
+	w.BMCDown = false
+	for i := 0; w.Host("host-01").Status.Phase != fleetv1.PhaseDraining; i++ {
+		if i > 400 {
+			t.Fatalf("repair never started: %s", w.Path("host-01"))
+		}
+		w.Tick()
+	}
+	w.BMCDown = true
+	w.Run(40)
+	if n := disruptive(w); n != 0 {
+		t.Fatalf("%d requests while the BMC was away", n)
+	}
+	w.BMCDown = false
+	w.Settle(200)
+	if h := w.Host("host-01"); h.Status.Phase != fleetv1.PhaseHealthy || disruptive(w) != 1 {
+		t.Errorf("%s with %d requests: %s", h.Status.Phase, disruptive(w), w.Path("host-01"))
+	}
+	w.Verify()
+}

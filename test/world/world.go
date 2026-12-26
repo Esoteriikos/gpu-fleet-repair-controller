@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,6 +82,8 @@ type World struct {
 	// BMCFault, when set, decides what happens to a BMC POST instead.
 	BMCFault func(n int, r *http.Request) (deliver bool, err error)
 	posts    int
+	// BMCDown makes every BMC refuse connections.
+	BMCDown bool
 }
 
 // ErrKilled is what a dead controller's calls return.
@@ -152,6 +155,9 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if w.Dead {
 		return nil, ErrKilled
 	}
+	if w.BMCDown && strings.HasPrefix(r.URL.Path, "/redfish") {
+		return nil, &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+	}
 	if r.Method != http.MethodPost {
 		return http.DefaultTransport.RoundTrip(r)
 	}
@@ -184,6 +190,7 @@ func (w *World) Restart() {
 	w.Dead = false
 	c := interceptor.NewClient(w.API, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+			o.SetCreationTimestamp(metav1.NewTime(w.Clock.Now()))
 			return w.op(func() error { return c.Create(ctx, o, opts...) })
 		},
 		Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch, opts ...client.PatchOption) error {

@@ -25,10 +25,15 @@ import (
 	fleetv1 "github.com/Esoteriikos/gpu-fleet-repair-controller/api/v1alpha1"
 	"github.com/Esoteriikos/gpu-fleet-repair-controller/internal/dcgm"
 	"github.com/Esoteriikos/gpu-fleet-repair-controller/internal/evaluator"
+	"github.com/Esoteriikos/gpu-fleet-repair-controller/internal/redfish"
 )
 
 const (
-	maxHistory  = 50
+	maxHistory = 50
+	// readTimeout bounds one look at a host. maxBackoff bounds how long a BMC
+	// that does not answer is left alone.
+	readTimeout = 5 * time.Second
+	maxBackoff  = 5 * time.Minute
 	maxEvidence = 20
 	// HostLabel names the GpuHost on everything created for it.
 	HostLabel = "fleet.gpu.example.io/host"
@@ -67,6 +72,12 @@ type GpuHostReconciler struct {
 type observation struct {
 	at     time.Time
 	nvlink map[string]float64
+	// bmcFailures counts failed BMC reads in a row, and bmcAfter is when to
+	// try again. A wedged BMC costs a full timeout per read, and enough of
+	// them would hold every worker.
+	bmcFailures int
+	bmcAfter    time.Time
+	bmcOK       bool
 }
 
 // +kubebuilder:rbac:groups=fleet.gpu.example.io,resources=gpuhosts,verbs=get;list;watch
@@ -85,6 +96,8 @@ type step struct {
 	host   *fleetv1.GpuHost
 	policy Policy
 	now    time.Time
+	// release drops the start lock after the status is stored.
+	release func()
 	// after runs once the new status is stored, so events and metrics never
 	// describe a transition that lost a write conflict.
 	after []func()
@@ -114,11 +127,10 @@ func (r *GpuHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	case fleetv1.PhaseHealthy:
 		res = r.healthy(ctx, s)
 	case fleetv1.PhaseSuspect:
-		// The lock is held until the status is stored, so the next worker's
-		// live list sees this host's start.
-		r.startMu.Lock()
-		defer r.startMu.Unlock()
 		res, err = r.suspect(ctx, s)
+		if s.release != nil {
+			defer s.release()
+		}
 	case fleetv1.PhaseRetired:
 		return ctrl.Result{}, nil
 	default:
@@ -181,29 +193,28 @@ func (r *GpuHostReconciler) observe(ctx context.Context, s *step) evaluator.Verd
 		in.LogSince = h.Status.LastHealthyAt.Time
 	}
 	r.seenMu.Lock()
-	in.PrevNVLink = r.seen[h.UID].nvlink
+	last := r.seen[h.UID]
 	r.seenMu.Unlock()
+	in.PrevNVLink = last.nvlink
 
-	sample, err := r.Scraper.Scrape(ctx, h.Spec.Metrics.Endpoint)
+	sample, err := r.scrape(ctx, h)
 	if err != nil {
 		scrapeErrorsTotal.WithLabelValues("dcgm").Inc()
 		log.V(1).Info("DCGM scrape failed", "err", err.Error())
 	} else {
 		in.Metrics = sample
 	}
-	bmc, err := r.Connect(ctx, h)
-	if err == nil {
-		in.System, err = bmc.GetSystem(ctx, h.Spec.BMC.SystemID)
-	}
-	if err != nil {
-		in.System = nil
-		scrapeErrorsTotal.WithLabelValues("redfish").Inc()
-		log.V(1).Info("Redfish read failed", "err", err.Error())
-	} else if in.System.Status.HealthRollup == "Critical" {
-		// BMCs are slow, so the event log is read only when it can explain
-		// something.
-		if entries, err := bmc.EventLog(ctx, h.Spec.BMC.SystemID); err == nil {
-			in.EventLog = entries
+	next := observation{at: s.now, bmcFailures: last.bmcFailures, bmcAfter: last.bmcAfter}
+	if !s.now.Before(last.bmcAfter) {
+		in.System, in.EventLog, err = r.readBMC(ctx, h)
+		next.bmcOK = err == nil
+		if err != nil {
+			scrapeErrorsTotal.WithLabelValues("redfish").Inc()
+			log.V(1).Info("Redfish read failed", "err", err.Error())
+			next.bmcFailures++
+			next.bmcAfter = s.now.Add(min(r.interval()<<min(next.bmcFailures, 10), maxBackoff))
+		} else {
+			next.bmcFailures = 0
 		}
 	}
 
@@ -212,7 +223,8 @@ func (r *GpuHostReconciler) observe(ctx context.Context, s *step) evaluator.Verd
 	if r.seen == nil {
 		r.seen = map[types.UID]observation{}
 	}
-	r.seen[h.UID] = observation{at: s.now, nvlink: v.NVLink}
+	next.nvlink = v.NVLink
+	r.seen[h.UID] = next
 	r.seenMu.Unlock()
 
 	switch {
@@ -226,6 +238,38 @@ func (r *GpuHostReconciler) observe(ctx context.Context, s *step) evaluator.Verd
 		r.condition(s, fleetv1.ConditionObservable, true, "Reachable", "")
 	}
 	return v
+}
+
+func (r *GpuHostReconciler) scrape(ctx context.Context, h *fleetv1.GpuHost) (*dcgm.Sample, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	return r.Scraper.Scrape(ctx, h.Spec.Metrics.Endpoint)
+}
+
+// readBMC reads the system, and the event log only when it can explain
+// something, since BMCs are slow.
+func (r *GpuHostReconciler) readBMC(ctx context.Context, h *fleetv1.GpuHost) (*redfish.System, []redfish.LogEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	bmc, err := r.Connect(ctx, h)
+	if err != nil {
+		return nil, nil, err
+	}
+	sys, err := bmc.GetSystem(ctx, h.Spec.BMC.SystemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sys.Status.HealthRollup != "Critical" {
+		return sys, nil, nil
+	}
+	entries, _ := bmc.EventLog(ctx, h.Spec.BMC.SystemID)
+	return sys, entries, nil
+}
+
+func (r *GpuHostReconciler) bmcAnswers(h *fleetv1.GpuHost) bool {
+	r.seenMu.Lock()
+	defer r.seenMu.Unlock()
+	return r.seen[h.UID].bmcOK
 }
 
 // untilNextScrape is how long to wait so that extra reconciles, for example
@@ -286,7 +330,15 @@ func (r *GpuHostReconciler) suspect(ctx context.Context, s *step) (ctrl.Result, 
 	}
 	st.Evidence = mergeEvidence(st.Evidence, v.Evidence)
 
-	guard, why, err := r.guard(ctx, s)
+	// The cache is enough to say no. Only a yes needs the live list and the
+	// lock, which is held until the status is stored, so that the next
+	// worker's list shows this start.
+	guard, why, err := r.guard(ctx, s, r.Client)
+	if err == nil && guard == "" {
+		r.startMu.Lock()
+		s.release = r.startMu.Unlock
+		guard, why, err = r.guard(ctx, s, r.Live)
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -308,7 +360,7 @@ func (r *GpuHostReconciler) suspect(ctx context.Context, s *step) (ctrl.Result, 
 }
 
 // guard returns the first guard that forbids starting a repair, or "".
-func (r *GpuHostReconciler) guard(ctx context.Context, s *step) (name, why string, err error) {
+func (r *GpuHostReconciler) guard(ctx context.Context, s *step, from client.Reader) (name, why string, err error) {
 	p := s.policy
 	switch p.frozen() {
 	case "Stop":
@@ -321,8 +373,16 @@ func (r *GpuHostReconciler) guard(ctx context.Context, s *step) (name, why strin
 			return "Cooldown", fmt.Sprintf("repaired less than %s ago", p.Cooldown), nil
 		}
 	}
+	if !r.bmcAnswers(s.host) {
+		return "BMCUnreachable", "every repair goes through the BMC, and it does not answer", nil
+	}
+	// Hosts are scraped at different moments, so a fleet-wide event shows up
+	// over one interval. Waiting that long lets the storm guard see all of it.
+	if since := s.now.Sub(s.host.Status.SuspectAt.Time); since < r.interval() {
+		return "Settling", "waiting one scrape interval for other hosts to report", nil
+	}
 	var hosts fleetv1.GpuHostList
-	if err := r.Live.List(ctx, &hosts); err != nil {
+	if err := from.List(ctx, &hosts); err != nil {
 		return "", "", err
 	}
 	recent, inRack := 0, 0
