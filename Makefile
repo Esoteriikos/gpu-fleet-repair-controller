@@ -38,7 +38,7 @@ kind-down:
 
 deploy: images ## install the controller and the development endpoints
 	kind load docker-image $(IMG) devfleet:dev runbook:dev --name $(CLUSTER)
-	$(KUBECTL) apply --server-side -k config/dev
+	$(KUBECTL) apply --server-side --force-conflicts -k config/dev
 	$(KUBECTL) -n gpu-fleet rollout restart deploy/gpu-fleet-repair-controller
 	$(KUBECTL) -n gpu-fleet rollout status deploy/gpu-fleet-repair-controller --timeout=90s
 
