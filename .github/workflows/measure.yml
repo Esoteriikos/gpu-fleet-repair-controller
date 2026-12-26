@@ -1,0 +1,55 @@
+# Takes every measurement in results/. Started by hand. Each job uploads its
+# files, and hack/collect-results.sh gathers them.
+name: measure
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  kind:
+    name: kind ${{ matrix.scenario }} ${{ matrix.method }} ${{ matrix.kill }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [default, links]
+        method: [controller, runbook]
+        kill: ["", 20s]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: make kind-up
+      - run: make measure SCENARIO=${{ matrix.scenario }} METHOD=${{ matrix.method }} KILL_EVERY=${{ matrix.kill }} REPEAT=5
+      - uses: actions/upload-artifact@v4
+        with: { name: "kind-${{ matrix.scenario }}-${{ matrix.method }}-${{ matrix.kill }}", path: results/kind }
+  designs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: make designs
+      - uses: actions/upload-artifact@v4
+        with: { name: designs, path: results/designs.json }
+  load:
+    name: load ${{ matrix.case }} ${{ matrix.hosts }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { case: fleet, hosts: 200 }
+          - { case: fleet, hosts: 1000 }
+          - { case: fleet, hosts: 2000 }
+          - { case: storm, hosts: 500 }
+          - { case: hung-bmc, hosts: 500 }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: make load LOAD_CASE=${{ matrix.case }} LOAD_HOSTS=${{ matrix.hosts }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "load-${{ matrix.case }}-${{ matrix.hosts }}", path: results/load }
