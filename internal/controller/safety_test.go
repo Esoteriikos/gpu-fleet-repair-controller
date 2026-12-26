@@ -148,6 +148,21 @@ func TestDeletedHostWaitsForItsRequest(t *testing.T) {
 	}
 }
 
+// TestRetiredHostCanBeDeleted: deleting the GpuHost is how a replaced server
+// comes back, and it has to work from the moment the host is retired.
+func TestRetiredHostCanBeDeleted(t *testing.T) {
+	w := world.New(t, xid(79, fleet.ClearsNever), nil)
+	until(t, w, "retired", func() bool { return w.Host("host-01").Status.Phase == fleetv1.PhaseRetired })
+	h := w.Host("host-01")
+	if err := w.API.Delete(context.Background(), &h); err != nil {
+		t.Fatal(err)
+	}
+	w.Run(5)
+	if n := len(w.ListHosts()); n != 0 {
+		t.Errorf("still there, finalizers %v", w.Host("host-01").Finalizers)
+	}
+}
+
 // TestDeletedRecordIsNotSentAgain: someone deletes the RepairAction of a power
 // cycle in flight. Nobody knows any more what was sent, so nothing is.
 func TestDeletedRecordIsNotSentAgain(t *testing.T) {

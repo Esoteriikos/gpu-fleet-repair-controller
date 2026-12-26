@@ -207,6 +207,9 @@ func (r *GpuHostReconciler) deleted(ctx context.Context, host *fleetv1.GpuHost) 
 	if !controllerutil.ContainsFinalizer(host, finalizer) {
 		return ctrl.Result{}, nil
 	}
+	if host.Status.CurrentAction == "" {
+		return ctrl.Result{}, r.setFinalizer(ctx, host, false) // recovered or retired
+	}
 	var ra fleetv1.RepairAction
 	err := r.Live.Get(ctx, types.NamespacedName{Namespace: host.Namespace, Name: host.Status.CurrentAction}, &ra)
 	if client.IgnoreNotFound(err) != nil {
@@ -597,7 +600,7 @@ func (r *GpuHostReconciler) retire(s *step, why string) ctrl.Result {
 	r.condition(s, fleetv1.ConditionRepairResult, false, "Retired", why)
 	r.transition(s, fleetv1.PhaseRetired, "RepairsExhausted")
 	s.event(r, corev1.EventTypeWarning, "Retired", fmt.Sprintf("%s; node %s stays cordoned", why, s.host.Spec.NodeName))
-	return ctrl.Result{}
+	return soon // one more pass, to release the finalizer
 }
 
 // errRecordLost means a disruptive action that was created is gone. It may

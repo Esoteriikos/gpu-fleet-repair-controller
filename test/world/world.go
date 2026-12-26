@@ -221,8 +221,18 @@ func (w *World) Restart() {
 	}
 	rec := record.NewFakeRecorder(10000)
 	w.Client = c
-	w.GPUHosts = &controller.GpuHostReconciler{Client: c, Live: w.API, Recorder: rec, Scraper: dcgm.New(), Connect: w.Connect, ScrapeInterval: 5 * time.Second, Now: w.Clock.Now}
-	w.Actions = &controller.RepairActionReconciler{Client: c, Live: w.API, Recorder: rec, Connect: w.Connect, Now: w.Clock.Now}
+	// The in-memory API server answers a read without a name with NotFound. A
+	// real one refuses it.
+	live := interceptor.NewClient(w.API, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			if key.Name == "" {
+				return errors.New("resource name may not be empty")
+			}
+			return c.Get(ctx, key, o, opts...)
+		},
+	})
+	w.GPUHosts = &controller.GpuHostReconciler{Client: c, Live: live, Recorder: rec, Scraper: dcgm.New(), Connect: w.Connect, ScrapeInterval: 5 * time.Second, Now: w.Clock.Now}
+	w.Actions = &controller.RepairActionReconciler{Client: c, Live: live, Recorder: rec, Connect: w.Connect, Now: w.Clock.Now}
 }
 
 // ListHosts returns every GpuHost.
