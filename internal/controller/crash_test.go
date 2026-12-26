@@ -72,11 +72,10 @@ func TestBMCFailures(t *testing.T) {
 		err       error
 		resets    int
 		ambiguous bool
-		refusals  int
 	}{
 		"answer lost after delivery": {deliver: true, err: timeout, resets: 1, ambiguous: true},
 		"request lost on the way":    {deliver: false, err: timeout, resets: 0, ambiguous: true},
-		"connection refused":         {deliver: false, err: refused, resets: 1, refusals: 1},
+		"connection refused":         {deliver: false, err: refused, resets: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := world.New(t, world.One(fleet.Fault{Kind: fleet.FaultXID, Code: 119, At: world.Secs(3), ClearsOn: fleet.ClearsOnReset}), nil)
@@ -93,8 +92,8 @@ func TestBMCFailures(t *testing.T) {
 				t.Errorf("BMC saw %d resets, want %d", s.Counters.GPUResets, tc.resets)
 			}
 			for _, a := range w.ListActions() {
-				if a.Spec.Action == fleetv1.ActionResetGPU && (a.Status.Ambiguous != tc.ambiguous || a.Status.Refusals != tc.refusals) {
-					t.Errorf("ambiguous=%t refusals=%d, want %t and %d", a.Status.Ambiguous, a.Status.Refusals, tc.ambiguous, tc.refusals)
+				if a.Spec.Action == fleetv1.ActionResetGPU && (a.Status.Ambiguous != tc.ambiguous || a.Status.Sends != 1) {
+					t.Errorf("ambiguous=%t sends=%d, want %t and 1", a.Status.Ambiguous, a.Status.Sends, tc.ambiguous)
 				}
 			}
 			if p := w.Host("host-01").Status.Phase; p != fleetv1.PhaseHealthy {

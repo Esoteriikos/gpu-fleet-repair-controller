@@ -48,13 +48,26 @@ type FleetPolicySpec struct {
 	// +kubebuilder:default=90
 	// +kubebuilder:validation:Minimum=1
 	TempLimitCelsius int `json:"tempLimitCelsius,omitempty"`
-	// ExporterPodSelector picks the dcgm-exporter pods. After a repair the one
-	// on the repaired node is deleted so its DaemonSet restarts it and "last
-	// XID" starts clean.
+	// RestartSignal says what proves that a host has restarted. NodeBootID
+	// waits for the node to report a new boot id, which means the operating
+	// system is back. BMC accepts a new LastResetTime, for nodes whose boot id
+	// does not follow the host, as in kind.
+	// +kubebuilder:default=NodeBootID
+	// +kubebuilder:validation:Enum=NodeBootID;BMC
+	RestartSignal string `json:"restartSignal,omitempty"`
+	// RestartPods picks DaemonSet pods to delete on a repaired node, so that
+	// they start clean: dcgm-exporter, which keeps the last XID, and the
+	// NVIDIA device plugin, which keeps a GPU marked unhealthy.
 	// +optional
-	ExporterPodSelector *metav1.LabelSelector `json:"exporterPodSelector,omitempty"`
-	BurnIn              BurnInSpec            `json:"burnIn"`
+	RestartPods []metav1.LabelSelector `json:"restartPods,omitempty"`
+	BurnIn      BurnInSpec             `json:"burnIn"`
 }
+
+// Values of FleetPolicySpec.RestartSignal.
+const (
+	RestartSignalNodeBootID = "NodeBootID"
+	RestartSignalBMC        = "BMC"
+)
 
 // BurnInSpec is the qualification Job run on a repaired node. The Job passes
 // when its container exits 0. HOST_NAME, NODE_NAME, GPU_COUNT and

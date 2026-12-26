@@ -143,7 +143,7 @@ func TestLoad(t *testing.T) {
 	defer exporter.Close()
 	must(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))
 	must(t, c.Create(ctx, &fleetv1.FleetPolicy{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: fleetv1.FleetPolicySpec{
-		MaxConcurrentPerRack: 1, MaxRepairAttempts: 3, Strikes: 2, Cooldown: metav1.Duration{Duration: 10 * time.Minute},
+		MaxConcurrentPerRack: 1, MaxRepairAttempts: 3, RestartSignal: fleetv1.RestartSignalBMC, Strikes: 2, Cooldown: metav1.Duration{Duration: 10 * time.Minute},
 		MaxSuspectFraction: guard, SuspectWindow: metav1.Duration{Duration: 10 * time.Minute}, ResetSettle: metav1.Duration{Duration: 5 * time.Second},
 		BurnIn: fleetv1.BurnInSpec{Image: "burn-in"}}}))
 	parallel(32, sc.Hosts, func(h fleet.HostSpec) {
@@ -236,7 +236,7 @@ func startManager(ctx context.Context, t *testing.T, cfg *rest.Config, scheme *a
 	connect := controller.RedfishConnector(mgr.GetAPIReader())
 	must(t, (&controller.GpuHostReconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Recorder: rec, Scraper: dcgm.New(), Connect: connect,
 		ScrapeInterval: interval, Workers: workers}).SetupWithManager(mgr))
-	must(t, (&controller.RepairActionReconciler{Client: mgr.GetClient(), Recorder: rec, Connect: connect, Workers: workers}).SetupWithManager(mgr))
+	must(t, (&controller.RepairActionReconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Recorder: rec, Connect: connect, Workers: workers}).SetupWithManager(mgr))
 	go func() {
 		if err := mgr.Start(ctx); err != nil {
 			t.Error(err)

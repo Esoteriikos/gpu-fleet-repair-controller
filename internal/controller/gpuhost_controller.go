@@ -29,6 +29,10 @@ import (
 )
 
 const (
+	// finalizer keeps a GpuHost, and with it the record of what was sent,
+	// until a request in flight has run its course.
+	finalizer = "fleet.gpu.example.io/repair-in-flight"
+
 	maxHistory = 50
 	// readTimeout bounds one look at a host. maxBackoff bounds how long a BMC
 	// that does not answer is left alone.
@@ -80,7 +84,7 @@ type observation struct {
 	bmcOK       bool
 }
 
-// +kubebuilder:rbac:groups=fleet.gpu.example.io,resources=gpuhosts,verbs=get;list;watch
+// +kubebuilder:rbac:groups=fleet.gpu.example.io,resources=gpuhosts,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=fleet.gpu.example.io,resources=gpuhosts/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=fleet.gpu.example.io,resources=gpuhosts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=fleet.gpu.example.io,resources=repairactions,verbs=get;list;watch;create
@@ -110,7 +114,15 @@ func (r *GpuHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !host.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.deleted(ctx, &host)
+	}
+	if !UnderRepair(host.Status.Phase) && controllerutil.ContainsFinalizer(&host, finalizer) {
+		if err := r.setFinalizer(ctx, &host, false); err != nil {
+			if apierrors.IsConflict(err) {
+				return soon, nil
+			}
+			return ctrl.Result{}, err
+		}
 	}
 	policy, _, err := LoadPolicy(ctx, r.Client)
 	if err != nil {
@@ -152,6 +164,14 @@ func (r *GpuHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if UnderRepair(host.Status.Phase) && !controllerutil.ContainsFinalizer(&host, finalizer) {
+		if err := r.setFinalizer(ctx, &host, true); err != nil {
+			if apierrors.IsConflict(err) {
+				return soon, nil
+			}
+			return ctrl.Result{}, err
+		}
+	}
 	if !equality.Semantic.DeepEqual(stored.Status, host.Status) {
 		if err := r.Status().Update(ctx, &host); err != nil {
 			if apierrors.IsConflict(err) {
@@ -164,6 +184,38 @@ func (r *GpuHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		f()
 	}
 	return res, nil
+}
+
+// setFinalizer changes only the finalizer and keeps the status built so far.
+func (r *GpuHostReconciler) setFinalizer(ctx context.Context, host *fleetv1.GpuHost, on bool) error {
+	obj := host.DeepCopy()
+	old := host.DeepCopy()
+	if on {
+		controllerutil.AddFinalizer(obj, finalizer)
+	} else {
+		controllerutil.RemoveFinalizer(obj, finalizer)
+	}
+	if err := r.Patch(ctx, obj, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	host.ResourceVersion, host.Finalizers = obj.ResourceVersion, obj.Finalizers
+	return nil
+}
+
+// deleted lets a GpuHost go once no disruptive request is in flight.
+func (r *GpuHostReconciler) deleted(ctx context.Context, host *fleetv1.GpuHost) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(host, finalizer) {
+		return ctrl.Result{}, nil
+	}
+	var ra fleetv1.RepairAction
+	err := r.Live.Get(ctx, types.NamespacedName{Namespace: host.Namespace, Name: host.Status.CurrentAction}, &ra)
+	if client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
+	if err == nil && ra.Spec.Action.Disruptive() && !ra.Status.Phase.Terminal() && ra.Status.Phase != fleetv1.ActionPending && ra.Status.Phase != "" {
+		return ctrl.Result{RequeueAfter: r.interval()}, nil
+	}
+	return ctrl.Result{}, r.setFinalizer(ctx, host, false)
 }
 
 // soon asks for another pass right away. It is not zero so that the cache has
@@ -394,6 +446,12 @@ func (r *GpuHostReconciler) guard(ctx context.Context, s *step, from client.Read
 			inRack++
 		}
 	}
+	for _, h := range hosts.Items {
+		if h.UID != s.host.UID && (h.Spec.NodeName == s.host.Spec.NodeName ||
+			(h.Spec.BMC.Address == s.host.Spec.BMC.Address && h.Spec.BMC.SystemID == s.host.Spec.BMC.SystemID)) {
+			return "DuplicateHost", fmt.Sprintf("%s describes the same server", h.Name), nil
+		}
+	}
 	storm := p.MaxSuspectFraction > 0 && len(hosts.Items) > 1 && float64(recent) > p.MaxSuspectFraction*float64(len(hosts.Items))
 	r.reportStorm(ctx, storm, recent, len(hosts.Items))
 	if storm {
@@ -448,6 +506,9 @@ func (r *GpuHostReconciler) repairing(ctx context.Context, s *step) (ctrl.Result
 		return r.retire(s, fmt.Sprintf("no repair left for %s after %d attempt(s)", st.Fault, st.Attempt-1)), nil
 	}
 	ra, err := r.ensureAction(ctx, s, action, st.Attempt)
+	if errors.Is(err, errRecordLost) {
+		return r.retire(s, fmt.Sprintf("the record of %s was deleted, so it is unknown what the BMC was asked to do", st.CurrentAction)), nil
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -479,13 +540,15 @@ func (r *GpuHostReconciler) burnIn(ctx context.Context, s *step) (ctrl.Result, e
 	// fault. Checked until the uncordon has been requested.
 	key := types.NamespacedName{Namespace: s.host.Namespace, Name: fleetv1.ActionKey(s.host.Name, st.Cycle, 0, fleetv1.ActionUncordon)}
 	if err := r.Get(ctx, key, &fleetv1.RepairAction{}); apierrors.IsNotFound(err) {
-		if wait := r.untilNextScrape(s); st.Strikes > 0 && wait > r.interval()/10 {
+		if wait := r.untilNextScrape(s); wait > r.interval()/10 {
 			return ctrl.Result{RequeueAfter: wait}, nil
 		}
 		v := r.observe(ctx, s)
-		if !v.Clean() {
+		if !v.Clean() || !v.Compared {
 			if v.Fault != "" {
 				st.Strikes++
+			} else if burn.Status.FinishedAt != nil && s.now.Sub(burn.Status.FinishedAt.Time) > s.policy.BootTimeout {
+				return r.nextAttempt(s, "BurnInCheckTimedOut", "DCGM or the BMC did not come back after the burn-in"), nil
 			}
 			if st.Strikes >= s.policy.Strikes {
 				return r.nextAttempt(s, "BurnInCheckFailed", string(v.Fault)+" still reported after the burn-in: "+summarize(v)), nil
@@ -537,6 +600,10 @@ func (r *GpuHostReconciler) retire(s *step, why string) ctrl.Result {
 	return ctrl.Result{}
 }
 
+// errRecordLost means a disruptive action that was created is gone. It may
+// have been sent, so it must not be created again.
+var errRecordLost = errors.New("the RepairAction in progress was deleted")
+
 var errStaleAction = errors.New("action belongs to a deleted GpuHost of the same name; waiting for garbage collection")
 
 // ensureAction returns the RepairAction for this host, cycle, attempt and
@@ -544,7 +611,23 @@ var errStaleAction = errors.New("action belongs to a deleted GpuHost of the same
 // key, so a restarted controller finds the earlier one.
 func (r *GpuHostReconciler) ensureAction(ctx context.Context, s *step, action fleetv1.ActionType, attempt int) (*fleetv1.RepairAction, error) {
 	name := fleetv1.ActionKey(s.host.Name, s.host.Status.Cycle, attempt, action)
+	known := s.host.Status.CurrentAction == name
 	s.host.Status.CurrentAction = name
+	if known && action.Disruptive() {
+		// This action was created on an earlier pass. If the cache does not
+		// have it, ask the API server before concluding anything.
+		var ra fleetv1.RepairAction
+		err := r.Get(ctx, types.NamespacedName{Namespace: s.host.Namespace, Name: name}, &ra)
+		if apierrors.IsNotFound(err) {
+			err = r.Live.Get(ctx, types.NamespacedName{Namespace: s.host.Namespace, Name: name}, &ra)
+		}
+		if apierrors.IsNotFound(err) {
+			return nil, errRecordLost
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	return r.ensureNamed(ctx, s, name, action, attempt)
 }
 

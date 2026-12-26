@@ -69,6 +69,9 @@ type Verdict struct {
 	// Complete is true when both sources were read. Only a complete verdict
 	// without a fault proves the host is clean.
 	Complete bool
+	// Compared is false when a GPU exports NVLink errors but there is no
+	// earlier value to compare with.
+	Compared bool
 }
 
 // Clean reports whether the host was fully observed and no rule fired.
@@ -85,7 +88,7 @@ func field(g *dcgm.GPU, names []string) (float64, string, bool) {
 
 // Evaluate runs every rule and returns the most specific fault found.
 func Evaluate(in Input) Verdict {
-	v := Verdict{NVLink: map[string]float64{}}
+	v := Verdict{NVLink: map[string]float64{}, Compared: true}
 	poweredOn := in.System == nil || in.System.PowerState == "" || in.System.PowerState == "On"
 	v.Complete = in.Metrics != nil && in.System != nil && poweredOn
 
@@ -150,7 +153,13 @@ func evaluateGPU(in Input, g *dcgm.GPU, v *Verdict, add func(fleetv1.FaultClass,
 	}
 	if crc, name, ok := field(g, fieldNVLink); ok {
 		v.NVLink[g.Index] = crc
-		if prev, seen := in.PrevNVLink[g.Index]; seen && crc-prev >= nvlinkCRCRise {
+		prev, seen := in.PrevNVLink[g.Index]
+		if crc < prev {
+			prev = 0 // the counter restarted with the GPU
+		}
+		if !seen {
+			v.Compared = false
+		} else if crc-prev >= nvlinkCRCRise {
 			add(fleetv1.FaultLinkDown, ev(name, fmt.Sprintf("+%.0f", crc-prev)))
 		}
 	}

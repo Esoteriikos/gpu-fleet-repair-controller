@@ -115,6 +115,11 @@ spec:
                   Ambiguous is true when the controller could not learn whether the
                   request reached the BMC and chose not to send it again.
                 type: boolean
+              blockedSince:
+                description: BlockedSince is when the BMC first could not be used
+                  for this action.
+                format: date-time
+                type: string
               bootIDBefore:
                 description: |-
                   BootIDBefore and LastResetBefore are read before a power cycle is sent.

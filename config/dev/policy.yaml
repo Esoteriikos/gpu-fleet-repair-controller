@@ -12,6 +12,7 @@ spec:
   maxSuspectFraction: "1"
   bootTimeout: 45s
   resetSettle: 2s
+  restartSignal: BMC # kind nodes share the boot id of the machine
   burnIn:
     image: devfleet:dev
     args: ["burnin", "--duration=5s"]
