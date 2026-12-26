@@ -1,0 +1,4 @@
+resources:
+  - bases/fleet.gpu.example.io_fleetpolicies.yaml
+  - bases/fleet.gpu.example.io_gpuhosts.yaml
+  - bases/fleet.gpu.example.io_repairactions.yaml
