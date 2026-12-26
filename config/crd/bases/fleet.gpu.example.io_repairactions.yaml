@@ -1,0 +1,161 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.3
+  name: repairactions.fleet.gpu.example.io
+spec:
+  group: fleet.gpu.example.io
+  names:
+    kind: RepairAction
+    listKind: RepairActionList
+    plural: repairactions
+    shortNames:
+    - ra
+    singular: repairaction
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.hostRef
+      name: Host
+      type: string
+    - jsonPath: .spec.action
+      name: Action
+      type: string
+    - jsonPath: .spec.cycle
+      name: Cycle
+      type: integer
+    - jsonPath: .spec.attempt
+      name: Attempt
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.sends
+      name: Sends
+      type: integer
+    - jsonPath: .status.outcome
+      name: Outcome
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          RepairAction records one side effect on one host. Its name is the
+          idempotency key, so the API server refuses a second copy.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: RepairActionSpec is the request. It never changes once created.
+            properties:
+              action:
+                description: ActionType is one side effect the controller can perform.
+                enum:
+                - Cordon
+                - Drain
+                - ResetGPU
+                - PowerCycle
+                - FullPowerCycle
+                - BurnIn
+                - Uncordon
+                type: string
+              attempt:
+                type: integer
+              cycle:
+                description: Cycle and Attempt say which repair cycle and attempt
+                  this belongs to.
+                type: integer
+              fault:
+                description: Fault is the fault class that caused the repair.
+                type: string
+              hostRef:
+                description: HostRef is the GpuHost name in the same namespace.
+                type: string
+              idempotencyKey:
+                description: |-
+                  IdempotencyKey equals metadata.name. It is repeated in the spec so a
+                  reader can see the key without knowing the naming rule.
+                type: string
+              nodeName:
+                description: NodeName is copied from the host so the action is self-contained.
+                type: string
+            required:
+            - action
+            - attempt
+            - cycle
+            - hostRef
+            - idempotencyKey
+            - nodeName
+            type: object
+          status:
+            description: RepairActionStatus is the result.
+            properties:
+              ambiguous:
+                description: |-
+                  Ambiguous is true when the controller could not learn whether the
+                  request reached the BMC and chose not to send it again.
+                type: boolean
+              bootIDBefore:
+                description: |-
+                  BootIDBefore and LastResetBefore are read before a power cycle is sent.
+                  A change in either proves the host restarted.
+                type: string
+              finishedAt:
+                format: date-time
+                type: string
+              lastResetBefore:
+                type: string
+              outcome:
+                description: Outcome is a short result in words.
+                type: string
+              phase:
+                description: ActionPhase is where a RepairAction is.
+                enum:
+                - Pending
+                - Issuing
+                - Waiting
+                - Succeeded
+                - Failed
+                - DryRun
+                type: string
+              refusals:
+                description: |-
+                  Refusals counts requests that provably had no effect: the BMC could not
+                  be reached or answered with a client error.
+                type: integer
+              sends:
+                description: |-
+                  Sends counts requests that may have taken effect. For a disruptive
+                  action it never exceeds 1.
+                type: integer
+              startedAt:
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

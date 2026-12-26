@@ -1,0 +1,270 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.3
+  name: fleetpolicies.fleet.gpu.example.io
+spec:
+  group: fleet.gpu.example.io
+  names:
+    kind: FleetPolicy
+    listKind: FleetPolicyList
+    plural: fleetpolicies
+    shortNames:
+    - fp
+    singular: fleetpolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.stop
+      name: Stop
+      type: boolean
+    - jsonPath: .spec.dryRun
+      name: DryRun
+      type: boolean
+    - jsonPath: .spec.maxConcurrentPerRack
+      name: PerRack
+      type: integer
+    - jsonPath: .status.stormActive
+      name: Storm
+      type: boolean
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: FleetPolicy holds the fleet-wide guards.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: FleetPolicySpec holds the guards. One cluster-scoped object
+              named "default".
+            properties:
+              bootTimeout:
+                default: 15m
+                description: |-
+                  BootTimeout is how long a host may take to come back after a power cycle
+                  before the attempt counts as failed.
+                type: string
+              burnIn:
+                description: |-
+                  BurnInSpec is the qualification Job run on a repaired node. The Job passes
+                  when its container exits 0. HOST_NAME, NODE_NAME, GPU_COUNT and
+                  METRICS_ENDPOINT are set in its environment.
+                properties:
+                  args:
+                    items:
+                      type: string
+                    type: array
+                  command:
+                    description: Command is the qualification command, for example
+                      ["dcgmi","diag","-r","3"].
+                    items:
+                      type: string
+                    type: array
+                  image:
+                    type: string
+                  resources:
+                    description: Resources for the container, for example nvidia.com/gpu
+                      limits.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This is an alpha field and requires enabling the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  timeout:
+                    default: 1h
+                    description: Timeout ends a hung burn-in, which then counts as
+                      failed.
+                    type: string
+                required:
+                - image
+                type: object
+              cooldown:
+                default: 2m
+                description: Cooldown is how long after returning to Healthy a host
+                  may not be repaired again.
+                type: string
+              dryRun:
+                description: |-
+                  DryRun records the action a Suspect host would get and performs nothing.
+                  Hosts already under repair are frozen as with Stop.
+                type: boolean
+              exporterPodSelector:
+                description: |-
+                  ExporterPodSelector picks the dcgm-exporter pods. After a repair the one
+                  on the repaired node is deleted so its DaemonSet restarts it and "last
+                  XID" starts clean.
+                properties:
+                  matchExpressions:
+                    description: matchExpressions is a list of label selector requirements.
+                      The requirements are ANDed.
+                    items:
+                      description: |-
+                        A label selector requirement is a selector that contains values, a key, and an operator that
+                        relates the key and values.
+                      properties:
+                        key:
+                          description: key is the label key that the selector applies
+                            to.
+                          type: string
+                        operator:
+                          description: |-
+                            operator represents a key's relationship to a set of values.
+                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                          type: string
+                        values:
+                          description: |-
+                            values is an array of string values. If the operator is In or NotIn,
+                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                            the values array must be empty. This array is replaced during a strategic
+                            merge patch.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - key
+                      - operator
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+                x-kubernetes-map-type: atomic
+              maxConcurrentPerRack:
+                default: 1
+                description: MaxConcurrentPerRack caps hosts in Draining, Repairing
+                  or BurnIn per rack.
+                minimum: 1
+                type: integer
+              maxRepairAttempts:
+                default: 3
+                description: MaxRepairAttempts is how many attempts before a host
+                  is Retired.
+                minimum: 1
+                type: integer
+              maxSuspectFraction:
+                default: "0.5"
+                description: |-
+                  MaxSuspectFraction: if more than this fraction of hosts turned Suspect
+                  within SuspectWindow, no new repair starts. 0 disables the guard.
+                pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
+                type: string
+              resetSettle:
+                default: 15s
+                description: ResetSettle is how long to wait after a GPU reset before
+                  the burn-in.
+                type: string
+              stop:
+                description: Stop freezes every host where it is. No request is sent
+                  while it is set.
+                type: boolean
+              strikes:
+                default: 2
+                description: Strikes is how many consecutive scrapes a rule must fire
+                  before Suspect.
+                minimum: 1
+                type: integer
+              suspectWindow:
+                default: 5m
+                type: string
+              tempLimitCelsius:
+                default: 90
+                description: |-
+                  TempLimitCelsius is the temperature above which a hardware thermal
+                  slowdown counts as a fault.
+                minimum: 1
+                type: integer
+            required:
+            - burnIn
+            type: object
+          status:
+            description: FleetPolicyStatus reports what the guards are doing.
+            properties:
+              hosts:
+                type: integer
+              recentSuspects:
+                type: integer
+              stormActive:
+                type: boolean
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
