@@ -1,0 +1,101 @@
+[
+  {
+    "scenario": "default",
+    "method": "runbook",
+    "killEvery": "60s",
+    "kills": 1,
+    "hosts": [
+      {
+        "name": "host-01",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 55
+      },
+      {
+        "name": "host-02",
+        "expected": "Retired",
+        "end": "Retired",
+        "seconds": 36
+      },
+      {
+        "name": "host-03",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 73
+      },
+      {
+        "name": "host-04",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 80
+      }
+    ],
+    "repeatedRequests": 1
+  },
+  {
+    "scenario": "default",
+    "method": "runbook",
+    "killEvery": "60s",
+    "kills": 1,
+    "hosts": [
+      {
+        "name": "host-01",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 52
+      },
+      {
+        "name": "host-02",
+        "expected": "Retired",
+        "end": "Retired",
+        "seconds": 32
+      },
+      {
+        "name": "host-03",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 68
+      },
+      {
+        "name": "host-04",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 73
+      }
+    ],
+    "repeatedRequests": 1
+  },
+  {
+    "scenario": "default",
+    "method": "runbook",
+    "killEvery": "60s",
+    "kills": 1,
+    "hosts": [
+      {
+        "name": "host-01",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 52
+      },
+      {
+        "name": "host-02",
+        "expected": "Retired",
+        "end": "Retired",
+        "seconds": 32
+      },
+      {
+        "name": "host-03",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 68
+      },
+      {
+        "name": "host-04",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 73
+      }
+    ],
+    "repeatedRequests": 1
+  }
+]

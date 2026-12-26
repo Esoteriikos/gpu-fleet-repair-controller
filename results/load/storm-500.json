@@ -1,0 +1,23 @@
+{
+  "case": "storm",
+  "hosts": 500,
+  "faultyHosts": 303,
+  "hungBMCs": 0,
+  "workers": 32,
+  "detected": 303,
+  "detectionSecondsP50": 14.660841881,
+  "detectionSecondsP99": 15.001545196,
+  "recovered": 0,
+  "suspectToHealthySecondsP50": -1,
+  "requestsSent": 0,
+  "repeatedRequests": 0,
+  "healthyHostsRepaired": 0,
+  "mostHostsUnderRepairInARack": 0,
+  "processCPUSeconds": 22.9,
+  "wallSeconds": 201,
+  "heapMB": 12,
+  "machineCPUs": 4,
+  "kubeAPIServer": "1.32.x",
+  "environment": "envtest kube-apiserver and etcd, development endpoints (hack/devfleet), all on one machine",
+  "scrapeInterval": "15s"
+}

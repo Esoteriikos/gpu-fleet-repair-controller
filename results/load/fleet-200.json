@@ -1,0 +1,23 @@
+{
+  "case": "fleet",
+  "hosts": 200,
+  "faultyHosts": 8,
+  "hungBMCs": 0,
+  "workers": 32,
+  "detected": 8,
+  "detectionSecondsP50": 14.223210617,
+  "detectionSecondsP99": 14.23097185,
+  "recovered": 8,
+  "suspectToHealthySecondsP50": 30,
+  "requestsSent": 8,
+  "repeatedRequests": 0,
+  "healthyHostsRepaired": 0,
+  "mostHostsUnderRepairInARack": 1,
+  "processCPUSeconds": 4.3,
+  "wallSeconds": 201,
+  "heapMB": 9,
+  "machineCPUs": 4,
+  "kubeAPIServer": "1.32.x",
+  "environment": "envtest kube-apiserver and etcd, development endpoints (hack/devfleet), all on one machine",
+  "scrapeInterval": "15s"
+}

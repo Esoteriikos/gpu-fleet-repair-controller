@@ -1,0 +1,65 @@
+[
+  {
+    "scenario": "links",
+    "method": "controller",
+    "killEvery": "",
+    "kills": 0,
+    "hosts": [
+      {
+        "name": "host-01",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 19
+      },
+      {
+        "name": "host-03",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 42
+      }
+    ],
+    "repeatedRequests": 0
+  },
+  {
+    "scenario": "links",
+    "method": "controller",
+    "killEvery": "",
+    "kills": 0,
+    "hosts": [
+      {
+        "name": "host-01",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 20
+      },
+      {
+        "name": "host-03",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 43
+      }
+    ],
+    "repeatedRequests": 0
+  },
+  {
+    "scenario": "links",
+    "method": "controller",
+    "killEvery": "",
+    "kills": 0,
+    "hosts": [
+      {
+        "name": "host-01",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 20
+      },
+      {
+        "name": "host-03",
+        "expected": "Healthy",
+        "end": "Healthy",
+        "seconds": 43
+      }
+    ],
+    "repeatedRequests": 0
+  }
+]

@@ -75,7 +75,7 @@ func kind() {
 			}
 		}
 	}
-	fmt.Println("| Method | Replays | Kills | Repairable hosts back in service | Median time from fault | Repeated BMC requests |\n|---|---|---|---|---|---|")
+	fmt.Println("| Method | Replays | Kills | Repairable hosts back in service | Median time from fault, hosts that came back | Repeated BMC requests |\n|---|---|---|---|---|---|")
 	for _, k := range keys(sums) {
 		s := sums[k]
 		sort.Float64s(s.seconds)
